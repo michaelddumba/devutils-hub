@@ -16,13 +16,20 @@ interface Env {
 const memoryStore = new Map<string, { payload: string | ArrayBuffer; isBinary: boolean; expiresAt: number }>();
 const SESSION_REGEX = /^[a-f0-9]{16,64}$/i;
 const VALID_ROLES = new Set(['offer', 'answer', 'paired']);
+const CORS_HEADERS = {
+  'Access-Control-Allow-Origin': '*',
+  'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+  'Access-Control-Allow-Headers': 'Content-Type',
+  'Access-Control-Max-Age': '86400'
+};
 
 function jsonResponse(data: unknown, status = 200): Response {
   return new Response(JSON.stringify(data), {
     status,
     headers: {
       'Content-Type': 'application/json',
-      'Cache-Control': 'no-store'
+      'Cache-Control': 'no-store',
+      ...CORS_HEADERS
     }
   });
 }
@@ -182,6 +189,9 @@ export default {
     const url = new URL(request.url);
 
     if (url.pathname === '/api/sync') {
+      if (request.method === 'OPTIONS') {
+        return new Response(null, { status: 204, headers: CORS_HEADERS });
+      }
       if (request.method === 'POST') return handleSyncPost(request, env);
       if (request.method === 'GET') return handleSyncGet(url, env);
       return jsonResponse({ error: 'Method not allowed' }, 405);
