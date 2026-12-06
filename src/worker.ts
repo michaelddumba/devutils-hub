@@ -3,13 +3,17 @@ interface Env {
     fetch: (request: Request) => Promise<Response>;
   };
   SYNC_KV?: {
-    get: (key: string) => Promise<string | null>;
-    put: (key: string, value: string, options?: { expirationTtl?: number }) => Promise<void>;
+    get: (key: string, options?: { type?: 'text' | 'arrayBuffer' }) => Promise<string | ArrayBuffer | null>;
+    put: (
+      key: string,
+      value: string | ArrayBuffer,
+      options?: { expirationTtl?: number }
+    ) => Promise<void>;
     delete: (key: string) => Promise<void>;
   };
 }
 
-const memoryStore = new Map<string, { payload: string; expiresAt: number }>();
+const memoryStore = new Map<string, { payload: string | ArrayBuffer; isBinary: boolean; expiresAt: number }>();
 const SESSION_REGEX = /^[a-f0-9]{16,64}$/i;
 const VALID_ROLES = new Set(['offer', 'answer', 'paired']);
 
@@ -24,6 +28,38 @@ function jsonResponse(data: unknown, status = 200): Response {
 }
 
 async function handleSyncPost(request: Request, env: Env): Promise<Response> {
+  const url = new URL(request.url);
+  const contentType = request.headers.get('Content-Type') || '';
+
+  // Fast-path: Raw AES-GCM encrypted binary chunk (iv [12B] + ciphertext)
+  if (contentType.includes('application/octet-stream')) {
+    const sessionId = url.searchParams.get('sessionId') || '';
+    const seqParam = url.searchParams.get('seq');
+
+    if (!SESSION_REGEX.test(sessionId) || !seqParam || !/^\d+$/.test(seqParam)) {
+      return jsonResponse({ error: 'Invalid binary chunk query' }, 400);
+    }
+
+    const buffer = await request.arrayBuffer();
+    if (buffer.byteLength === 0 || buffer.byteLength > 4 * 1024 * 1024) {
+      return jsonResponse({ error: 'Invalid chunk byte size' }, 413);
+    }
+
+    const storageKey = `airsync:${sessionId}:bin:${seqParam}`;
+    if (env.SYNC_KV) {
+      await env.SYNC_KV.put(storageKey, buffer, { expirationTtl: 120 });
+    } else {
+      memoryStore.set(storageKey, {
+        payload: buffer,
+        isBinary: true,
+        expiresAt: Date.now() + 120_000
+      });
+    }
+
+    return jsonResponse({ ok: true }, 200);
+  }
+
+  // Control / Signaling JSON packets
   try {
     const body = (await request.json()) as {
       sessionId?: string;
@@ -46,10 +82,6 @@ async function handleSyncPost(request: Request, env: Env): Promise<Response> {
       return jsonResponse({ error: 'Invalid sync payload' }, 400);
     }
 
-    if (body.ciphertext.length > 2_000_000) {
-      return jsonResponse({ error: 'Chunk exceeds size limit' }, 413);
-    }
-
     const serialized = JSON.stringify({ iv: body.iv, ciphertext: body.ciphertext });
     const storageKey = hasSeq
       ? `airsync:${body.sessionId}:seq:${body.seq}`
@@ -61,6 +93,7 @@ async function handleSyncPost(request: Request, env: Env): Promise<Response> {
     } else {
       memoryStore.set(storageKey, {
         payload: serialized,
+        isBinary: false,
         expiresAt: Date.now() + ttlSeconds * 1000
       });
     }
@@ -75,6 +108,7 @@ async function handleSyncGet(url: URL, env: Env): Promise<Response> {
   const sessionId = url.searchParams.get('sessionId') || '';
   const role = url.searchParams.get('role') || '';
   const seqParam = url.searchParams.get('seq');
+  const isBin = url.searchParams.get('bin') === '1';
 
   const hasSeq = seqParam !== null && /^\d+$/.test(seqParam);
   const hasRole = VALID_ROLES.has(role);
@@ -83,26 +117,55 @@ async function handleSyncGet(url: URL, env: Env): Promise<Response> {
     return jsonResponse({ error: 'Invalid query parameters' }, 400);
   }
 
+  // Fast-path: Binary chunk fetch
+  if (hasSeq && isBin) {
+    const storageKey = `airsync:${sessionId}:bin:${seqParam}`;
+    let buf: ArrayBuffer | null = null;
+
+    if (env.SYNC_KV) {
+      buf = (await env.SYNC_KV.get(storageKey, { type: 'arrayBuffer' })) as ArrayBuffer | null;
+      if (buf) await env.SYNC_KV.delete(storageKey);
+    } else {
+      const entry = memoryStore.get(storageKey);
+      if (entry && entry.isBinary) {
+        memoryStore.delete(storageKey);
+        if (entry.expiresAt > Date.now()) {
+          buf = entry.payload as ArrayBuffer;
+        }
+      }
+    }
+
+    if (!buf) {
+      return new Response(null, { status: 204, headers: { 'Cache-Control': 'no-store' } });
+    }
+
+    return new Response(buf, {
+      status: 200,
+      headers: {
+        'Content-Type': 'application/octet-stream',
+        'Cache-Control': 'no-store'
+      }
+    });
+  }
+
   const storageKey = hasSeq
     ? `airsync:${sessionId}:seq:${seqParam}`
     : `airsync:${sessionId}:${role}`;
   let raw: string | null = null;
 
   if (env.SYNC_KV) {
-    raw = await env.SYNC_KV.get(storageKey);
+    raw = (await env.SYNC_KV.get(storageKey, { type: 'text' })) as string | null;
     if (raw && (hasSeq || role === 'answer' || role === 'paired')) {
       await env.SYNC_KV.delete(storageKey);
     }
   } else {
     const entry = memoryStore.get(storageKey);
-    if (entry) {
+    if (entry && !entry.isBinary) {
       if (hasSeq || role === 'answer' || role === 'paired') {
         memoryStore.delete(storageKey);
       }
       if (entry.expiresAt > Date.now()) {
-        raw = entry.payload;
-      } else {
-        memoryStore.delete(storageKey);
+        raw = entry.payload as string;
       }
     }
   }
