@@ -1,9 +1,11 @@
 "$schema" = "./node_modules/wrangler/config-schema.json"
 name = "devutils-hub"
+main = "src/worker.ts"
 compatibility_date = "2026-11-01"
 
 [assets]
 directory = "./dist"
+binding = "ASSETS"
 
 [[kv_namespaces]]
 binding = "SYNC_KV"
