@@ -1,700 +1,1094 @@
-import React, { useState, useMemo, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
+import QRCode from 'qrcode';
 import {
   QrCode,
-  Link,
-  Contact,
+  ArrowLeftRight,
   Wifi,
+  UserSquare2,
   Coins,
-  Smartphone,
+  Link2,
   Download,
   Copy,
   Check,
+  RefreshCw,
   Upload,
-  AlertTriangle,
-  AlertCircle,
-  Palette
+  Send,
+  ShieldCheck,
+  Loader2,
+  Smartphone,
+  Laptop,
+  ScanLine,
+  FileText,
+  Image as ImageIcon
 } from 'lucide-react';
 import {
-  buildVCardPayload,
-  buildWifiPayload,
-  buildCryptoPayload,
-  checkQrContrast,
-  generateQrSvg,
-  CRYPTO_NETWORKS,
-  type QrPayloadType,
-  type QrErrorLevel,
-  type QrModuleStyle,
-  type VCardFields,
-  type WifiFields,
-  type CryptoFields,
-  type CryptoNetwork
-} from '@/utils/qrEngine';
-import { parseAirSyncPayload } from '@/utils/webrtcSync';
-import AirSyncPanel from './AirSyncPanel';
+  parseAirSyncPayload,
+  generateSyncCredentials,
+  PcAirSyncReceiver,
+  MobileAirSyncSender,
+  formatFileSize,
+  type ReceivedMediaItem,
+  type IncomingProgress,
+  type P2PConnectionState,
+  type SyncTransportMode
+} from '@/utils/webrtcSync';
 
-type StudioTab = QrPayloadType | 'airsync';
-
-const COLOR_PRESETS = [
-  { name: 'Classic', fg: '#09090b', bg: '#ffffff' },
-  { name: 'Emerald', fg: '#065f46', bg: '#ecfdf5' },
-  { name: 'Midnight', fg: '#1e3a8a', bg: '#eff6ff' },
-  { name: 'Crimson', fg: '#991b1b', bg: '#fef2f2' }
-];
+type QrPreset = 'url' | 'vcard' | 'wifi' | 'crypto';
 
 export default function QrGenerator() {
-  const [activeTab, setActiveTab] = useState<StudioTab>('url');
-  const [mobileHashTarget, setMobileHashTarget] = useState<{ sessionId: string; keyB64: string } | null>(null);
+  const [activeTab, setActiveTab] = useState<'airsync' | 'qr-studio'>('airsync');
 
-  // 1. URL / Text State
-  const [urlText, setUrlText] = useState<string>('https://devutils.hub');
+  // Detect if opened via mobile pairing link (#sync=<sessionId>.<keyB64>)
+  const [pairedTarget, setPairedTarget] = useState<{ sessionId: string; keyB64: string } | null>(
+    null
+  );
 
-  // 2. Business vCard State
-  const [vcard, setVcard] = useState<VCardFields>({
+  // PC Host AirSync State
+  const [pcPairingUrl, setPcPairingUrl] = useState<string>('');
+  const [pcQrDataUrl, setPcQrDataUrl] = useState<string>('');
+  const [pcStatus, setPcStatus] = useState<P2PConnectionState>('initializing');
+  const [pcDetail, setPcDetail] = useState<string>('');
+  const [pcTransportMode, setPcTransportMode] = useState<SyncTransportMode>('relay');
+  const [pcProgress, setPcProgress] = useState<IncomingProgress | null>(null);
+  const [pcItems, setPcItems] = useState<ReceivedMediaItem[]>([]);
+  const [copiedPairing, setCopiedPairing] = useState<boolean>(false);
+
+  // Mobile Sender & Receiver State
+  const [mobileStatus, setMobileStatus] = useState<P2PConnectionState>('initializing');
+  const [mobileError, setMobileError] = useState<string>('');
+  const [mobileTransportMode, setMobileTransportMode] = useState<SyncTransportMode>('relay');
+  const [mobileText, setMobileText] = useState<string>('');
+  const [mobileSendingPct, setMobileSendingPct] = useState<number | null>(null);
+  const [mobileSendingName, setMobileSendingName] = useState<string>('');
+  const [mobileSendToast, setMobileSendToast] = useState<string>('');
+  const [mobileIncomingProgress, setMobileIncomingProgress] = useState<IncomingProgress | null>(null);
+  const [mobileReceivedItems, setMobileReceivedItems] = useState<ReceivedMediaItem[]>([]);
+  const [manualPairingInput, setManualPairingInput] = useState<string>('');
+
+  const pcReceiverRef = useRef<PcAirSyncReceiver | null>(null);
+  const mobileSenderRef = useRef<MobileAirSyncSender | null>(null);
+  const mobileFileInputRef = useRef<HTMLInputElement>(null);
+
+  // Custom QR Studio State
+  const [qrPreset, setQrPreset] = useState<QrPreset>('url');
+  const [urlValue, setUrlValue] = useState<string>('https://devutils-hub.pages.dev');
+  const [vcard, setVcard] = useState({
     firstName: 'Alex',
-    lastName: 'Mercer',
-    organization: 'Acme Studio',
-    title: 'Principal Engineer',
-    phone: '+256 700 123456',
-    email: 'alex@acmestudio.dev',
-    website: 'https://acmestudio.dev',
-    address: 'Kampala, Uganda'
+    lastName: 'Morgan',
+    org: 'Acme Labs',
+    title: 'Lead Systems Engineer',
+    phone: '+1 415 555 0194',
+    email: 'alex@acmelabs.io',
+    website: 'https://acmelabs.io'
   });
-
-  // 3. Wi-Fi State
-  const [wifi, setWifi] = useState<WifiFields>({
-    ssid: 'Office_Guest_5G',
-    password: 'StrongPassword2026',
-    encryption: 'WPA',
+  const [wifi, setWifi] = useState({
+    ssid: 'Office-Guest-5G',
+    password: 'SuperSecretPassword!',
+    encryption: 'WPA' as 'WPA' | 'WEP' | 'nopass',
     hidden: false
   });
-
-  // 4. Crypto State
-  const [crypto, setCrypto] = useState<CryptoFields>({
-    network: 'ethereum',
-    address: CRYPTO_NETWORKS.ethereum.sampleAddress,
+  const [cryptoPay, setCryptoPay] = useState({
+    chain: 'ethereum' as 'ethereum' | 'bitcoin' | 'solana',
+    address: '0x71C7656EC7ab88b098defB751B7401B5f6d8976F',
     amount: ''
   });
-
-  // Vector Styling State
-  const [fgColor, setFgColor] = useState<string>('#09090b');
-  const [bgColor, setBgColor] = useState<string>('#ffffff');
-  const [moduleStyle, setModuleStyle] = useState<QrModuleStyle>('rounded');
-  const [eccLevel, setEccLevel] = useState<QrErrorLevel>('M');
-  const [margin, setMargin] = useState<number>(2);
-
-  // Center Logo & Export State
-  const [logoDataUrl, setLogoDataUrl] = useState<string | null>(null);
-  const [logoScale, setLogoScale] = useState<number>(22);
-  const [pngSize, setPngSize] = useState<number>(1024);
+  const [qrDarkColor, setQrDarkColor] = useState<string>('#1F2937');
+  const [qrBgColor, setQrBgColor] = useState<string>('#FFFFFF');
+  const [qrEcLevel, setQrEcLevel] = useState<'L' | 'M' | 'Q' | 'H'>('M');
+  const [studioPngUrl, setStudioPngUrl] = useState<string>('');
+  const [studioSvgString, setStudioSvgString] = useState<string>('');
   const [copiedSvg, setCopiedSvg] = useState<boolean>(false);
 
-  // Auto-open Mobile Air Sync sender when URL contains #sync=<sessionId>.<key>
+  // Check URL hash on load & hashchange for mobile pairing mode
   useEffect(() => {
-    const syncFromHash = () => {
+    const checkHash = () => {
       const parsed = parseAirSyncPayload(window.location.hash);
       if (parsed) {
-        setMobileHashTarget(parsed);
+        setPairedTarget(parsed);
         setActiveTab('airsync');
       }
     };
-    syncFromHash();
-    window.addEventListener('hashchange', syncFromHash);
-    return () => window.removeEventListener('hashchange', syncFromHash);
+    checkHash();
+    window.addEventListener('hashchange', checkHash);
+    return () => window.removeEventListener('hashchange', checkHash);
   }, []);
 
-  // If opened directly via #sync= link on mobile, show only the focused mobile sender
-  if (mobileHashTarget) {
-    return (
-      <AirSyncPanel
-        initialMobileTarget={mobileHashTarget}
-        onClearMobileTarget={() => setMobileHashTarget(null)}
-      />
-    );
-  }
+  // Initialize PC Host Session when in AirSync tab & not paired as mobile sender
+  const startPcSession = async () => {
+    pcReceiverRef.current?.cleanup();
+    setPcDetail('');
+    const { sessionId, keyB64, cryptoKey } = await generateSyncCredentials();
+    const origin = window.location.origin;
+    const pairingUri = `${origin}/tools/qr-vcard-generator#sync=${sessionId}.${keyB64}`;
+    setPcPairingUrl(pairingUri);
 
-  const handleCryptoNetworkChange = (nextNetwork: CryptoNetwork) => {
-    const sampleAddresses = Object.values(CRYPTO_NETWORKS).map((n) => n.sampleAddress);
-    const isUsingDefaultSample = !crypto.address.trim() || sampleAddresses.includes(crypto.address.trim());
-
-    setCrypto({
-      ...crypto,
-      network: nextNetwork,
-      address: isUsingDefaultSample ? CRYPTO_NETWORKS[nextNetwork].sampleAddress : crypto.address
+    const qrImg = await QRCode.toDataURL(pairingUri, {
+      width: 240,
+      margin: 2,
+      errorCorrectionLevel: 'L',
+      color: { dark: '#1F2937', light: '#FFFFFF' }
     });
+    setPcQrDataUrl(qrImg);
+
+    const receiver = new PcAirSyncReceiver({
+      onStateChange: (state, detail, mode) => {
+        setPcStatus(state);
+        if (detail) setPcDetail(detail);
+        if (mode) setPcTransportMode(mode);
+      },
+      onProgress: (progress) => setPcProgress(progress),
+      onItemReceived: (item) => setPcItems((prev) => [item, ...prev])
+    });
+
+    pcReceiverRef.current = receiver;
+    await receiver.start(sessionId, cryptoKey);
   };
 
-  const isCryptoAddressValid = useMemo(() => {
-    if (!crypto.address.trim()) return true;
-    return CRYPTO_NETWORKS[crypto.network].isValidAddress(crypto.address);
-  }, [crypto.network, crypto.address]);
+  useEffect(() => {
+    if (activeTab !== 'airsync' || pairedTarget) return;
+    startPcSession();
+    return () => {
+      pcReceiverRef.current?.cleanup();
+      pcReceiverRef.current = null;
+    };
+  }, [activeTab, pairedTarget]);
 
-  const rawPayload = useMemo(() => {
-    if (activeTab === 'url') return urlText;
-    if (activeTab === 'vcard') return buildVCardPayload(vcard);
-    if (activeTab === 'wifi') return buildWifiPayload(wifi);
-    if (activeTab === 'crypto') return buildCryptoPayload(crypto);
-    return '';
-  }, [activeTab, urlText, vcard, wifi, crypto]);
+  // Connect Mobile Sender & Bidirectional Receiver when pairedTarget is present
+  useEffect(() => {
+    if (!pairedTarget) return;
 
-  const { svg: svgString, error: qrError } = useMemo(
-    () =>
-      generateQrSvg({
-        payload: rawPayload,
-        fgColor,
-        bgColor,
-        margin,
-        errorCorrectionLevel: eccLevel,
-        moduleStyle,
-        logoDataUrl,
-        logoScalePercent: logoScale
-      }),
-    [rawPayload, fgColor, bgColor, margin, eccLevel, moduleStyle, logoDataUrl, logoScale]
-  );
+    setMobileError('');
+    const sender = new MobileAirSyncSender({
+      onStateChange: (state, detail, mode) => {
+        setMobileStatus(state);
+        if (detail) setMobileError(detail);
+        if (mode) setMobileTransportMode(mode);
+      },
+      onIncomingProgress: (progress) => setMobileIncomingProgress(progress),
+      onItemReceived: (item) => setMobileReceivedItems((prev) => [item, ...prev])
+    });
 
-  const contrastWarning = useMemo(() => checkQrContrast(fgColor, bgColor), [fgColor, bgColor]);
+    mobileSenderRef.current = sender;
+    sender.connect(pairedTarget.sessionId, pairedTarget.keyB64);
 
-  const previewDataUri = useMemo(() => {
-    if (!svgString) return '';
-    return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svgString)}`;
-  }, [svgString]);
+    return () => {
+      sender.cleanup();
+      mobileSenderRef.current = null;
+    };
+  }, [pairedTarget]);
 
-  const handleLogoUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
+  // Mobile: Send Text/Link to PC
+  const handleMobileSendText = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const trimmed = mobileText.trim();
+    if (!trimmed || !mobileSenderRef.current) return;
 
-    const objectUrl = URL.createObjectURL(file);
-    const img = new Image();
-    img.onload = () => {
-      const size = 256;
-      const canvas = document.createElement('canvas');
-      canvas.width = size;
-      canvas.height = size;
-      const ctx = canvas.getContext('2d');
-      if (ctx) {
-        const scale = Math.min(size / img.width, size / img.height);
-        const w = img.width * scale;
-        const h = img.height * scale;
-        ctx.drawImage(img, (size - w) / 2, (size - h) / 2, w, h);
-        setLogoDataUrl(canvas.toDataURL('image/png'));
+    try {
+      await mobileSenderRef.current.sendText(trimmed);
+      setMobileText('');
+      setMobileSendToast('Sent text to PC');
+      setTimeout(() => setMobileSendToast(''), 2500);
+    } catch (err: unknown) {
+      setMobileError(err instanceof Error ? err.message : 'Failed to send text');
+    }
+  };
+
+  // Mobile: Send Files/Photos/Videos to PC
+  const handleMobileFileUpload = async (files: FileList | null) => {
+    if (!files || files.length === 0 || !mobileSenderRef.current) return;
+    setMobileError('');
+
+    for (const file of Array.from(files)) {
+      setMobileSendingName(file.name);
+      setMobileSendingPct(0);
+      try {
+        await mobileSenderRef.current.sendFile(file, (pct) => setMobileSendingPct(pct));
+        setMobileSendToast(`Sent "${file.name}"`);
+        setTimeout(() => setMobileSendToast(''), 3000);
+      } catch (err: unknown) {
+        setMobileError(err instanceof Error ? err.message : 'File transfer failed');
+        break;
       }
-      URL.revokeObjectURL(objectUrl);
-    };
-    img.onerror = () => URL.revokeObjectURL(objectUrl);
-    img.src = objectUrl;
+    }
+
+    setMobileSendingPct(null);
+    setMobileSendingName('');
+    if (mobileFileInputRef.current) mobileFileInputRef.current.value = '';
   };
 
-  const handleDownloadSvg = () => {
-    if (!svgString) return;
-    const blob = new Blob([svgString], { type: 'image/svg+xml;charset=utf-8' });
+  // Manual pairing code entry
+  const handleManualPair = (e: React.FormEvent) => {
+    e.preventDefault();
+    const parsed = parseAirSyncPayload(manualPairingInput);
+    if (!parsed) {
+      setMobileError('Invalid AirSync pairing link or code.');
+      return;
+    }
+    window.location.hash = `sync=${parsed.sessionId}.${parsed.keyB64}`;
+    setPairedTarget(parsed);
+  };
+
+  // Build formatted string for Custom QR Studio
+  const computedStudioPayload = (() => {
+    if (qrPreset === 'url') {
+      return urlValue.trim() || 'https://devutils-hub.pages.dev';
+    }
+    if (qrPreset === 'vcard') {
+      return [
+        'BEGIN:VCARD',
+        'VERSION:3.0',
+        `N:${vcard.lastName};${vcard.firstName};;;`,
+        `FN:${vcard.firstName} ${vcard.lastName}`.trim(),
+        vcard.org ? `ORG:${vcard.org}` : '',
+        vcard.title ? `TITLE:${vcard.title}` : '',
+        vcard.phone ? `TEL;TYPE=CELL:${vcard.phone}` : '',
+        vcard.email ? `EMAIL:${vcard.email}` : '',
+        vcard.website ? `URL:${vcard.website}` : '',
+        'END:VCARD'
+      ]
+        .filter(Boolean)
+        .join('\n');
+    }
+    if (qrPreset === 'wifi') {
+      const esc = (s: string) => s.replace(/([\\;,:"])/g, '\\$1');
+      return `WIFI:T:${wifi.encryption};S:${esc(wifi.ssid)};P:${
+        wifi.encryption === 'nopass' ? '' : esc(wifi.password)
+      };H:${wifi.hidden ? 'true' : 'false'};;`;
+    }
+    const amt = cryptoPay.amount.trim();
+    if (cryptoPay.chain === 'ethereum') {
+      return amt ? `ethereum:${cryptoPay.address}?value=${amt}` : `ethereum:${cryptoPay.address}`;
+    }
+    if (cryptoPay.chain === 'bitcoin') {
+      return amt ? `bitcoin:${cryptoPay.address}?amount=${amt}` : `bitcoin:${cryptoPay.address}`;
+    }
+    return amt ? `solana:${cryptoPay.address}?amount=${amt}` : `solana:${cryptoPay.address}`;
+  })();
+
+  // Render Studio QR PNG + SVG
+  useEffect(() => {
+    if (activeTab !== 'qr-studio') return;
+    const opts = {
+      width: 512,
+      margin: 2,
+      errorCorrectionLevel: qrEcLevel,
+      color: { dark: qrDarkColor, light: qrBgColor }
+    };
+
+    QRCode.toDataURL(computedStudioPayload, opts)
+      .then(setStudioPngUrl)
+      .catch(() => setStudioPngUrl(''));
+
+    QRCode.toString(computedStudioPayload, { ...opts, type: 'svg' })
+      .then(setStudioSvgString)
+      .catch(() => setStudioSvgString(''));
+  }, [activeTab, computedStudioPayload, qrDarkColor, qrBgColor, qrEcLevel]);
+
+  const downloadSvg = () => {
+    if (!studioSvgString) return;
+    const blob = new Blob([studioSvgString], { type: 'image/svg+xml' });
     const url = URL.createObjectURL(blob);
-    const link = document.createElement('a');
-    link.href = url;
-    link.download = `qr-${activeTab}-${Date.now()}.svg`;
-    link.click();
-    setTimeout(() => URL.revokeObjectURL(url), 1000);
-  };
-
-  const handleDownloadPng = () => {
-    if (!previewDataUri) return;
-    const img = new Image();
-    img.onload = () => {
-      const canvas = document.createElement('canvas');
-      canvas.width = pngSize;
-      canvas.height = pngSize;
-      const ctx = canvas.getContext('2d');
-      if (!ctx) return;
-
-      ctx.drawImage(img, 0, 0, pngSize, pngSize);
-      canvas.toBlob((blob) => {
-        if (!blob) return;
-        const url = URL.createObjectURL(blob);
-        const link = document.createElement('a');
-        link.href = url;
-        link.download = `qr-${activeTab}-${pngSize}px-${Date.now()}.png`;
-        link.click();
-        setTimeout(() => URL.revokeObjectURL(url), 1000);
-      }, 'image/png');
-    };
-    img.src = previewDataUri;
-  };
-
-  const handleCopySvg = () => {
-    if (!svgString) return;
-    navigator.clipboard.writeText(svgString);
-    setCopiedSvg(true);
-    setTimeout(() => setCopiedSvg(false), 1600);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `devutils-qr-${qrPreset}.svg`;
+    a.click();
+    URL.revokeObjectURL(url);
   };
 
   return (
-    <div className="space-y-5 w-full">
-      {/* Top Mode Navigation */}
-      <div className="flex flex-wrap gap-1.5 bg-zinc-900 p-1.5 rounded-xl border border-zinc-800">
-        {[
-          { id: 'url', label: 'URL / Text', icon: Link },
-          { id: 'vcard', label: 'Business vCard', icon: Contact },
-          { id: 'wifi', label: 'Wi-Fi Login', icon: Wifi },
-          { id: 'crypto', label: 'Crypto Address', icon: Coins },
-          { id: 'airsync', label: 'Air Sync (Phone ↔ PC)', icon: Smartphone }
-        ].map((tab) => {
-          const Icon = tab.icon;
-          return (
-            <button
-              key={tab.id}
-              onClick={() => setActiveTab(tab.id as StudioTab)}
-              className={`flex-1 flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg text-xs font-semibold whitespace-nowrap transition-colors ${
-                activeTab === tab.id
-                  ? 'bg-emerald-500/20 text-emerald-400 border border-emerald-500/40'
-                  : 'text-zinc-400 hover:text-zinc-200 hover:bg-zinc-950/60'
-              }`}
-            >
-              <Icon className="w-3.5 h-3.5" />
-              <span>{tab.label}</span>
-            </button>
-          );
-        })}
+    <div className="space-y-6">
+      {/* Top Mode Switcher */}
+      <div className="bg-zinc-950 border border-zinc-800 rounded-xl p-2 flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => setActiveTab('airsync')}
+            className={`px-3.5 py-2 rounded-lg text-xs font-semibold flex items-center gap-2 transition-colors cursor-pointer ${
+              activeTab === 'airsync'
+                ? 'bg-[#2C93E3] text-white shadow-xs'
+                : 'bg-zinc-900 text-zinc-300 border border-zinc-800 hover:border-[#2C93E3]/50'
+            }`}
+          >
+            <ArrowLeftRight className="w-3.5 h-3.5" />
+            <span>AirSync Phone ↔ PC Drop</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setActiveTab('qr-studio')}
+            className={`px-3.5 py-2 rounded-lg text-xs font-semibold flex items-center gap-2 transition-colors cursor-pointer ${
+              activeTab === 'qr-studio'
+                ? 'bg-[#2C93E3] text-white shadow-xs'
+                : 'bg-zinc-900 text-zinc-300 border border-zinc-800 hover:border-[#2C93E3]/50'
+            }`}
+          >
+            <QrCode className="w-3.5 h-3.5" />
+            <span>Vector SVG &amp; vCard QR Studio</span>
+          </button>
+        </div>
+
+        <span className="text-[11px] text-zinc-400 flex items-center gap-1.5 px-2">
+          <ShieldCheck className="w-3.5 h-3.5 text-[#2C93E3]" />
+          <span>AES-256-GCM End-to-End Encrypted • Zero Server Storage</span>
+        </span>
       </div>
 
-      {/* AIR SYNC TAB */}
-      {activeTab === 'airsync' ? (
-        <AirSyncPanel />
-      ) : (
-        /* STANDARD QR CODE BUILDER TABS */
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 w-full">
-          {/* Left: Payload & Vector Styling */}
-          <div className="lg:col-span-7 bg-zinc-900 border border-zinc-800 rounded-xl p-5 space-y-5">
-            {activeTab === 'url' && (
-              <div className="space-y-2">
-                <label className="text-xs font-semibold text-zinc-200 block">Destination URL or Plain Text</label>
-                <textarea
-                  value={urlText}
-                  onChange={(e) => setUrlText(e.target.value)}
-                  rows={3}
-                  placeholder="https://your-domain.com"
-                  className="w-full bg-zinc-950 border border-zinc-800 rounded-xl p-3 text-xs font-mono text-zinc-100 focus:border-emerald-500/50 focus:outline-none resize-none"
+      {/* ===================================================================== */}
+      {/* TAB 1: AIRSYNC (MOBILE PAIRED VIEW OR PC HOST VIEW)                   */}
+      {/* ===================================================================== */}
+      {activeTab === 'airsync' && pairedTarget && (
+        <div className="bg-zinc-900 border border-zinc-800 rounded-xl p-5 space-y-5">
+          {/* Mobile Connection Status Banner */}
+          <div className="flex flex-wrap items-center justify-between gap-3 bg-zinc-950 border border-zinc-800 rounded-xl p-3.5">
+            <div className="flex items-center gap-2.5">
+              <div className="w-9 h-9 rounded-lg bg-[#2C93E3]/15 border border-[#2C93E3]/30 flex items-center justify-center text-[#2C93E3]">
+                <Smartphone className="w-4 h-4" />
+              </div>
+              <div>
+                <div className="text-xs font-semibold text-zinc-100 flex items-center gap-2">
+                  <span>Mobile AirSync Bridge</span>
+                  {mobileStatus === 'connected' ? (
+                    <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-[#2C93E3] text-white">
+                      {mobileTransportMode === 'p2p' ? 'P2P Connected (LAN)' : 'E2E Relay Connected'}
+                    </span>
+                  ) : mobileStatus === 'error' ? (
+                    <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-red-600 text-white">
+                      Disconnected
+                    </span>
+                  ) : (
+                    <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-[#F48120] text-white flex items-center gap-1">
+                      <Loader2 className="w-3 h-3 animate-spin" /> Pairing...
+                    </span>
+                  )}
+                </div>
+                <p className="text-[11px] text-zinc-400">
+                  Session <span className="font-mono">{pairedTarget.sessionId.slice(0, 10)}…</span>
+                </p>
+              </div>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => {
+                mobileSenderRef.current?.cleanup();
+                window.history.replaceState(null, '', window.location.pathname);
+                setPairedTarget(null);
+              }}
+              className="px-3 py-1.5 bg-zinc-900 hover:bg-zinc-800 border border-zinc-700 rounded-lg text-xs font-medium text-zinc-300 cursor-pointer"
+            >
+              Switch to PC Host Mode
+            </button>
+          </div>
+
+          {mobileError && (
+            <div className="p-3 bg-red-950/50 border border-red-800 rounded-lg text-xs text-red-400">
+              {mobileError}
+            </div>
+          )}
+
+          {mobileSendToast && (
+            <div className="p-2.5 bg-emerald-950/50 border border-emerald-700 rounded-lg text-xs text-emerald-400 font-medium">
+              ✓ {mobileSendToast}
+            </div>
+          )}
+
+          {/* Phone -> PC File & Photo Dropzone */}
+          <div className="bg-zinc-950 border border-zinc-800 rounded-xl p-4 space-y-3">
+            <h2 className="text-xs font-semibold uppercase tracking-wider text-zinc-400">
+              Send Photos, Videos &amp; Files to PC
+            </h2>
+
+            <input
+              ref={mobileFileInputRef}
+              type="file"
+              multiple
+              onChange={(e) => handleMobileFileUpload(e.target.files)}
+              className="hidden"
+            />
+
+            <button
+              type="button"
+              disabled={mobileStatus !== 'connected' || mobileSendingPct !== null}
+              onClick={() => mobileFileInputRef.current?.click()}
+              className="w-full py-4 px-4 bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-sm font-semibold rounded-xl flex items-center justify-center gap-2 transition-colors cursor-pointer shadow-xs"
+            >
+              <Upload className="w-4 h-4" />
+              <span>
+                {mobileSendingPct !== null
+                  ? `Sending ${mobileSendingName} (${mobileSendingPct}%)...`
+                  : 'Select Photos, Videos, or Files'}
+              </span>
+            </button>
+
+            {mobileSendingPct !== null && (
+              <div className="w-full h-2 bg-zinc-800 rounded-full overflow-hidden">
+                <div
+                  style={{ width: `${mobileSendingPct}%` }}
+                  className="h-full bg-[#F48120] transition-all"
                 />
               </div>
             )}
 
-            {activeTab === 'vcard' && (
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div>
-                  <label className="text-[11px] text-zinc-400 block mb-1">First Name</label>
-                  <input
-                    type="text"
-                    value={vcard.firstName}
-                    onChange={(e) => setVcard({ ...vcard, firstName: e.target.value })}
-                    className="w-full bg-zinc-950 border border-zinc-800 rounded-lg px-3 py-1.5 text-xs text-zinc-100 focus:outline-none"
+            {/* Send Link or Clipboard Note to PC */}
+            <form onSubmit={handleMobileSendText} className="flex gap-2 pt-1">
+              <input
+                type="text"
+                value={mobileText}
+                onChange={(e) => setMobileText(e.target.value)}
+                disabled={mobileStatus !== 'connected'}
+                placeholder="Paste URL or note to send to PC..."
+                className="flex-1 bg-zinc-900 border border-zinc-800 rounded-lg px-3 py-2 text-xs text-zinc-100 focus:border-[#2C93E3] focus:outline-none"
+              />
+              <button
+                type="submit"
+                disabled={mobileStatus !== 'connected' || !mobileText.trim()}
+                className="px-4 py-2 bg-[#2C93E3] hover:bg-[#1D7EC9] disabled:opacity-50 text-white text-xs font-semibold rounded-lg flex items-center gap-1.5 cursor-pointer"
+              >
+                <Send className="w-3.5 h-3.5" />
+                <span>Send</span>
+              </button>
+            </form>
+          </div>
+
+          {/* Incoming Progress from PC Extension -> Phone */}
+          {mobileIncomingProgress && (
+            <div className="bg-emerald-950/40 border border-emerald-700 rounded-xl p-3.5 space-y-1.5">
+              <div className="flex items-center justify-between text-xs font-semibold text-zinc-100">
+                <span className="truncate max-w-[240px]">
+                  Receiving from PC: {mobileIncomingProgress.name}
+                </span>
+                <span className="font-mono text-[#2C93E3]">
+                  {Math.min(
+                    100,
+                    Math.round(
+                      (mobileIncomingProgress.receivedBytes /
+                        Math.max(1, mobileIncomingProgress.totalBytes)) *
+                        100
+                    )
+                  )}
+                  % ({mobileIncomingProgress.speedMBps.toFixed(1)} MB/s)
+                </span>
+              </div>
+              <div className="w-full h-2 bg-zinc-800 rounded-full overflow-hidden">
+                <div
+                  style={{
+                    width: `${Math.min(
+                      100,
+                      Math.round(
+                        (mobileIncomingProgress.receivedBytes /
+                          Math.max(1, mobileIncomingProgress.totalBytes)) *
+                          100
+                      )
+                    )}%`
+                  }}
+                  className="h-full bg-[#2C93E3] transition-all"
+                />
+              </div>
+            </div>
+          )}
+
+          {/* Received Items Sent from PC Extension -> Phone */}
+          <div className="bg-zinc-950 border border-zinc-800 rounded-xl p-4 space-y-3">
+            <div className="flex items-center justify-between">
+              <h2 className="text-xs font-semibold uppercase tracking-wider text-zinc-400">
+                Received from PC ({mobileReceivedItems.length})
+              </h2>
+              {mobileReceivedItems.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setMobileReceivedItems([])}
+                  className="text-[11px] text-zinc-400 hover:text-zinc-200 cursor-pointer"
+                >
+                  Clear
+                </button>
+              )}
+            </div>
+
+            {mobileReceivedItems.length === 0 ? (
+              <p className="text-xs text-zinc-400 py-4 text-center">
+                Files, photos, or links sent from your PC browser extension will appear here for instant download.
+              </p>
+            ) : (
+              <div className="space-y-2.5">
+                {mobileReceivedItems.map((item) => (
+                  <div
+                    key={item.id}
+                    className="p-3 bg-zinc-900 border border-zinc-800 rounded-lg flex items-center justify-between gap-3"
+                  >
+                    <div className="min-w-0 flex-1 space-y-0.5">
+                      <div className="text-xs font-semibold text-zinc-100 truncate">
+                        {item.kind === 'text' ? item.text : item.name}
+                      </div>
+                      <div className="text-[11px] font-mono text-zinc-400">
+                        {formatFileSize(item.size)} • {item.timestamp}
+                        {item.speedMbps ? ` • ${item.speedMbps}` : ''}
+                      </div>
+                    </div>
+
+                    {item.kind === 'file' && item.blobUrl ? (
+                      <a
+                        href={item.blobUrl}
+                        download={item.name}
+                        className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold rounded-lg flex items-center gap-1 shrink-0"
+                      >
+                        <Download className="w-3.5 h-3.5" />
+                        <span>Save</span>
+                      </a>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => item.text && navigator.clipboard.writeText(item.text)}
+                        className="px-3 py-1.5 bg-[#2C93E3] text-white text-xs font-semibold rounded-lg shrink-0 cursor-pointer"
+                      >
+                        Copy
+                      </button>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* PC HOST VIEW (QR Code + Live Incoming Media Feed) */}
+      {activeTab === 'airsync' && !pairedTarget && (
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
+          {/* Left Column: Pairing QR Code */}
+          <div className="lg:col-span-5 bg-zinc-900 border border-zinc-800 rounded-xl p-5 flex flex-col justify-between space-y-4">
+            <div className="space-y-3">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-semibold text-zinc-200 flex items-center gap-1.5">
+                  <Laptop className="w-4 h-4 text-[#F48120]" />
+                  <span>PC Host Session</span>
+                </span>
+
+                <button
+                  type="button"
+                  onClick={startPcSession}
+                  className="px-2.5 py-1 bg-zinc-950 hover:bg-zinc-800 border border-zinc-800 rounded-lg text-[11px] font-medium text-zinc-300 flex items-center gap-1 cursor-pointer"
+                >
+                  <RefreshCw className="w-3 h-3" />
+                  <span>New Session</span>
+                </button>
+              </div>
+
+              {/* Status Pill */}
+              <div className="p-2.5 bg-zinc-950 border border-zinc-800 rounded-lg flex items-center justify-between text-xs">
+                {pcStatus === 'connected' ? (
+                  <span className="text-[#2C93E3] font-semibold flex items-center gap-1.5">
+                    <span className="w-2 h-2 rounded-full bg-[#2C93E3] animate-pulse" />
+                    {pcTransportMode === 'p2p' ? 'P2P Connected (LAN)' : 'E2E Relay Connected'}
+                  </span>
+                ) : pcStatus === 'error' ? (
+                  <span className="text-red-400">{pcDetail || 'Signaling error'}</span>
+                ) : (
+                  <span className="text-zinc-300 flex items-center gap-1.5">
+                    <Loader2 className="w-3.5 h-3.5 animate-spin text-[#F48120]" />
+                    <span>Waiting for phone scan…</span>
+                  </span>
+                )}
+              </div>
+
+              {/* QR Display */}
+              <div className="bg-zinc-950 border border-zinc-800 rounded-xl p-4 flex flex-col items-center justify-center">
+                {pcQrDataUrl ? (
+                  <img
+                    src={pcQrDataUrl}
+                    alt="AirSync Pairing QR Code"
+                    className="w-52 h-52 rounded-lg bg-white p-2 border border-gray-200 shadow-xs"
                   />
+                ) : (
+                  <div className="w-52 h-52 flex items-center justify-center text-xs text-zinc-400">
+                    Generating session…
+                  </div>
+                )}
+                <p className="text-[11px] text-zinc-400 text-center mt-3">
+                  Scan with your phone’s camera to pair via 256-bit AES-GCM E2E encryption.
+                </p>
+              </div>
+
+              {pcPairingUrl && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    navigator.clipboard.writeText(pcPairingUrl);
+                    setCopiedPairing(true);
+                    setTimeout(() => setCopiedPairing(false), 1800);
+                  }}
+                  className="w-full py-2 px-3 bg-zinc-950 hover:bg-zinc-800 border border-zinc-800 rounded-lg text-xs font-medium text-zinc-200 flex items-center justify-center gap-1.5 cursor-pointer"
+                >
+                  {copiedPairing ? (
+                    <>
+                      <Check className="w-3.5 h-3.5 text-[#2C93E3]" />
+                      <span>Pairing Link Copied</span>
+                    </>
+                  ) : (
+                    <>
+                      <Copy className="w-3.5 h-3.5" />
+                      <span>Copy Pairing Link</span>
+                    </>
+                  )}
+                </button>
+              )}
+            </div>
+
+            {/* Manual Pairing Input (If pasting a link from another PC) */}
+            <form onSubmit={handleManualPair} className="pt-3 border-t border-zinc-800 space-y-1.5">
+              <label className="text-[11px] font-medium text-zinc-400 flex items-center gap-1">
+                <ScanLine className="w-3 h-3 text-[#2C93E3]" />
+                <span>Or paste a host pairing link to send from this device:</span>
+              </label>
+              <div className="flex gap-1.5">
+                <input
+                  type="text"
+                  value={manualPairingInput}
+                  onChange={(e) => setManualPairingInput(e.target.value)}
+                  placeholder="https://...#sync=..."
+                  className="flex-1 bg-zinc-950 border border-zinc-800 rounded-lg px-2.5 py-1.5 text-xs font-mono text-zinc-200 focus:border-[#2C93E3] focus:outline-none"
+                />
+                <button
+                  type="submit"
+                  className="px-3 py-1.5 bg-[#2C93E3] hover:bg-[#1D7EC9] text-white text-xs font-semibold rounded-lg cursor-pointer"
+                >
+                  Pair
+                </button>
+              </div>
+            </form>
+          </div>
+
+          {/* Right Column: Live Received Files, Media & Text Feed */}
+          <div className="lg:col-span-7 bg-zinc-900 border border-zinc-800 rounded-xl p-5 flex flex-col space-y-4">
+            <div className="flex items-center justify-between border-b border-zinc-800 pb-3">
+              <div>
+                <h2 className="text-sm font-semibold text-zinc-100">
+                  Incoming Media &amp; File Drop ({pcItems.length})
+                </h2>
+                <p className="text-[11px] text-zinc-400">
+                  Files stream directly into browser RAM/disk—nothing is saved on any server.
+                </p>
+              </div>
+              {pcItems.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setPcItems([])}
+                  className="text-xs text-zinc-400 hover:text-zinc-200 cursor-pointer"
+                >
+                  Clear All
+                </button>
+              )}
+            </div>
+
+            {/* Active Transfer Progress Bar */}
+            {pcProgress && (
+              <div className="p-3.5 bg-emerald-950/40 border border-emerald-700 rounded-xl space-y-2">
+                <div className="flex items-center justify-between text-xs font-semibold text-zinc-100">
+                  <span className="truncate max-w-xs">Receiving: {pcProgress.name}</span>
+                  <span className="font-mono text-[#2C93E3]">
+                    {Math.min(
+                      100,
+                      Math.round((pcProgress.receivedBytes / Math.max(1, pcProgress.totalBytes)) * 100)
+                    )}
+                    % ({pcProgress.speedMBps.toFixed(1)} MB/s)
+                  </span>
                 </div>
-                <div>
-                  <label className="text-[11px] text-zinc-400 block mb-1">Last Name</label>
-                  <input
-                    type="text"
-                    value={vcard.lastName}
-                    onChange={(e) => setVcard({ ...vcard, lastName: e.target.value })}
-                    className="w-full bg-zinc-950 border border-zinc-800 rounded-lg px-3 py-1.5 text-xs text-zinc-100 focus:outline-none"
-                  />
-                </div>
-                <div>
-                  <label className="text-[11px] text-zinc-400 block mb-1">Company / Organization</label>
-                  <input
-                    type="text"
-                    value={vcard.organization}
-                    onChange={(e) => setVcard({ ...vcard, organization: e.target.value })}
-                    className="w-full bg-zinc-950 border border-zinc-800 rounded-lg px-3 py-1.5 text-xs text-zinc-100 focus:outline-none"
-                  />
-                </div>
-                <div>
-                  <label className="text-[11px] text-zinc-400 block mb-1">Job Title</label>
-                  <input
-                    type="text"
-                    value={vcard.title}
-                    onChange={(e) => setVcard({ ...vcard, title: e.target.value })}
-                    className="w-full bg-zinc-950 border border-zinc-800 rounded-lg px-3 py-1.5 text-xs text-zinc-100 focus:outline-none"
-                  />
-                </div>
-                <div>
-                  <label className="text-[11px] text-zinc-400 block mb-1">Phone Number</label>
-                  <input
-                    type="tel"
-                    value={vcard.phone}
-                    onChange={(e) => setVcard({ ...vcard, phone: e.target.value })}
-                    className="w-full bg-zinc-950 border border-zinc-800 rounded-lg px-3 py-1.5 text-xs font-mono text-zinc-100 focus:outline-none"
-                  />
-                </div>
-                <div>
-                  <label className="text-[11px] text-zinc-400 block mb-1">Email Address</label>
-                  <input
-                    type="email"
-                    value={vcard.email}
-                    onChange={(e) => setVcard({ ...vcard, email: e.target.value })}
-                    className="w-full bg-zinc-950 border border-zinc-800 rounded-lg px-3 py-1.5 text-xs text-zinc-100 focus:outline-none"
-                  />
-                </div>
-                <div>
-                  <label className="text-[11px] text-zinc-400 block mb-1">Website</label>
-                  <input
-                    type="url"
-                    value={vcard.website}
-                    onChange={(e) => setVcard({ ...vcard, website: e.target.value })}
-                    className="w-full bg-zinc-950 border border-zinc-800 rounded-lg px-3 py-1.5 text-xs text-zinc-100 focus:outline-none"
-                  />
-                </div>
-                <div>
-                  <label className="text-[11px] text-zinc-400 block mb-1">Location / City</label>
-                  <input
-                    type="text"
-                    value={vcard.address}
-                    onChange={(e) => setVcard({ ...vcard, address: e.target.value })}
-                    className="w-full bg-zinc-950 border border-zinc-800 rounded-lg px-3 py-1.5 text-xs text-zinc-100 focus:outline-none"
+                <div className="w-full h-2 bg-zinc-800 rounded-full overflow-hidden">
+                  <div
+                    style={{
+                      width: `${Math.min(
+                        100,
+                        Math.round(
+                          (pcProgress.receivedBytes / Math.max(1, pcProgress.totalBytes)) * 100
+                        )
+                      )}%`
+                    }}
+                    className="h-full bg-[#2C93E3] transition-all"
                   />
                 </div>
               </div>
             )}
 
-            {activeTab === 'wifi' && (
+            {/* Received Items */}
+            {pcItems.length === 0 ? (
+              <div className="flex-1 min-h-[260px] bg-zinc-950 border border-dashed border-zinc-800 rounded-xl p-6 flex flex-col items-center justify-center text-center space-y-2">
+                <ArrowLeftRight className="w-7 h-7 text-zinc-500" />
+                <p className="text-xs font-semibold text-zinc-200">No transfers received yet</p>
+                <p className="text-[11px] text-zinc-400 max-w-sm">
+                  Scan the QR code on the left with your phone camera, then select photos, videos, documents, or links to drop them here instantly.
+                </p>
+              </div>
+            ) : (
+              <div className="space-y-3 max-h-[480px] overflow-y-auto pr-1">
+                {pcItems.map((item) => {
+                  const isImage = item.mime.startsWith('image/');
+                  return (
+                    <div
+                      key={item.id}
+                      className="p-3.5 bg-zinc-950 border border-zinc-800 rounded-xl flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                    >
+                      <div className="flex items-center gap-3 min-w-0">
+                        {isImage && item.blobUrl ? (
+                          <img
+                            src={item.blobUrl}
+                            alt={item.name}
+                            className="w-12 h-12 rounded-lg object-cover border border-zinc-800 shrink-0"
+                          />
+                        ) : (
+                          <div className="w-10 h-10 rounded-lg bg-zinc-900 border border-zinc-800 flex items-center justify-center text-[#2C93E3] shrink-0">
+                            {item.kind === 'text' ? (
+                              <FileText className="w-4 h-4" />
+                            ) : (
+                              <ImageIcon className="w-4 h-4" />
+                            )}
+                          </div>
+                        )}
+
+                        <div className="min-w-0">
+                          <div className="text-xs font-semibold text-zinc-100 truncate">
+                            {item.kind === 'text' ? item.text : item.name}
+                          </div>
+                          <div className="text-[11px] font-mono text-zinc-400">
+                            {formatFileSize(item.size)} • {item.timestamp}
+                            {item.speedMbps ? ` • ${item.speedMbps}` : ''}
+                          </div>
+                        </div>
+                      </div>
+
+                      {item.kind === 'file' && item.blobUrl ? (
+                        <a
+                          href={item.blobUrl}
+                          download={item.name}
+                          className="px-3.5 py-2 bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold rounded-lg flex items-center gap-1.5 shrink-0 self-start sm:self-center"
+                        >
+                          <Download className="w-3.5 h-3.5" />
+                          <span>Download</span>
+                        </a>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => item.text && navigator.clipboard.writeText(item.text)}
+                          className="px-3.5 py-2 bg-[#2C93E3] hover:bg-[#1D7EC9] text-white text-xs font-semibold rounded-lg flex items-center gap-1.5 shrink-0 self-start sm:self-center cursor-pointer"
+                        >
+                          <Copy className="w-3.5 h-3.5" />
+                          <span>Copy</span>
+                        </button>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* ===================================================================== */}
+      {/* TAB 2: VECTOR SVG, VCARD 3.0, WI-FI & CRYPTO QR STUDIO                */}
+      {/* ===================================================================== */}
+      {activeTab === 'qr-studio' && (
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
+          {/* Left Column: Preset & Payload Form */}
+          <div className="lg:col-span-7 bg-zinc-900 border border-zinc-800 rounded-xl p-5 space-y-4">
+            {/* Preset Selector Pills */}
+            <div className="flex flex-wrap gap-1.5">
+              {(
+                [
+                  { id: 'url', label: 'URL / Text', icon: Link2 },
+                  { id: 'vcard', label: 'vCard 3.0 Contact', icon: UserSquare2 },
+                  { id: 'wifi', label: 'Wi-Fi Login', icon: Wifi },
+                  { id: 'crypto', label: 'Crypto Address', icon: Coins }
+                ] as const
+              ).map((item) => {
+                const Icon = item.icon;
+                const active = qrPreset === item.id;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => setQrPreset(item.id)}
+                    className={`px-3 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer ${
+                      active
+                        ? 'bg-[#2C93E3] text-white'
+                        : 'bg-zinc-950 text-zinc-300 border border-zinc-800 hover:border-[#2C93E3]/50'
+                    }`}
+                  >
+                    <Icon className="w-3.5 h-3.5" />
+                    <span>{item.label}</span>
+                  </button>
+                );
+              })}
+            </div>
+
+            {/* URL / Text Form */}
+            {qrPreset === 'url' && (
+              <div className="space-y-1.5">
+                <label className="text-xs font-semibold text-zinc-300">Website URL or Plain Text</label>
+                <textarea
+                  rows={4}
+                  value={urlValue}
+                  onChange={(e) => setUrlValue(e.target.value)}
+                  placeholder="https://example.com"
+                  className="w-full bg-zinc-950 border border-zinc-800 rounded-lg p-3 text-xs font-mono text-zinc-100 focus:border-[#2C93E3] focus:outline-none"
+                />
+              </div>
+            )}
+
+            {/* vCard 3.0 Form */}
+            {qrPreset === 'vcard' && (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="text-[11px] font-medium text-zinc-400">First Name</label>
+                  <input
+                    type="text"
+                    value={vcard.firstName}
+                    onChange={(e) => setVcard({ ...vcard, firstName: e.target.value })}
+                    className="w-full mt-1 bg-zinc-950 border border-zinc-800 rounded-lg px-3 py-2 text-xs text-zinc-100"
+                  />
+                </div>
+                <div>
+                  <label className="text-[11px] font-medium text-zinc-400">Last Name</label>
+                  <input
+                    type="text"
+                    value={vcard.lastName}
+                    onChange={(e) => setVcard({ ...vcard, lastName: e.target.value })}
+                    className="w-full mt-1 bg-zinc-950 border border-zinc-800 rounded-lg px-3 py-2 text-xs text-zinc-100"
+                  />
+                </div>
+                <div>
+                  <label className="text-[11px] font-medium text-zinc-400">Company / Org</label>
+                  <input
+                    type="text"
+                    value={vcard.org}
+                    onChange={(e) => setVcard({ ...vcard, org: e.target.value })}
+                    className="w-full mt-1 bg-zinc-950 border border-zinc-800 rounded-lg px-3 py-2 text-xs text-zinc-100"
+                  />
+                </div>
+                <div>
+                  <label className="text-[11px] font-medium text-zinc-400">Job Title</label>
+                  <input
+                    type="text"
+                    value={vcard.title}
+                    onChange={(e) => setVcard({ ...vcard, title: e.target.value })}
+                    className="w-full mt-1 bg-zinc-950 border border-zinc-800 rounded-lg px-3 py-2 text-xs text-zinc-100"
+                  />
+                </div>
+                <div>
+                  <label className="text-[11px] font-medium text-zinc-400">Mobile Phone</label>
+                  <input
+                    type="text"
+                    value={vcard.phone}
+                    onChange={(e) => setVcard({ ...vcard, phone: e.target.value })}
+                    className="w-full mt-1 bg-zinc-950 border border-zinc-800 rounded-lg px-3 py-2 text-xs text-zinc-100"
+                  />
+                </div>
+                <div>
+                  <label className="text-[11px] font-medium text-zinc-400">Email</label>
+                  <input
+                    type="email"
+                    value={vcard.email}
+                    onChange={(e) => setVcard({ ...vcard, email: e.target.value })}
+                    className="w-full mt-1 bg-zinc-950 border border-zinc-800 rounded-lg px-3 py-2 text-xs text-zinc-100"
+                  />
+                </div>
+                <div className="sm:col-span-2">
+                  <label className="text-[11px] font-medium text-zinc-400">Website</label>
+                  <input
+                    type="text"
+                    value={vcard.website}
+                    onChange={(e) => setVcard({ ...vcard, website: e.target.value })}
+                    className="w-full mt-1 bg-zinc-950 border border-zinc-800 rounded-lg px-3 py-2 text-xs text-zinc-100"
+                  />
+                </div>
+              </div>
+            )}
+
+            {/* Wi-Fi Form */}
+            {qrPreset === 'wifi' && (
               <div className="space-y-3">
+                <div>
+                  <label className="text-[11px] font-medium text-zinc-400">Network Name (SSID)</label>
+                  <input
+                    type="text"
+                    value={wifi.ssid}
+                    onChange={(e) => setWifi({ ...wifi, ssid: e.target.value })}
+                    className="w-full mt-1 bg-zinc-950 border border-zinc-800 rounded-lg px-3 py-2 text-xs text-zinc-100"
+                  />
+                </div>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div>
-                    <label className="text-[11px] text-zinc-400 block mb-1">Network Name (SSID)</label>
-                    <input
-                      type="text"
-                      value={wifi.ssid}
-                      onChange={(e) => setWifi({ ...wifi, ssid: e.target.value })}
-                      className="w-full bg-zinc-950 border border-zinc-800 rounded-lg px-3 py-1.5 text-xs font-mono text-zinc-100 focus:outline-none"
-                    />
-                  </div>
-                  <div>
-                    <label className="text-[11px] text-zinc-400 block mb-1">Security Protocol</label>
+                    <label className="text-[11px] font-medium text-zinc-400">Security</label>
                     <select
                       value={wifi.encryption}
-                      onChange={(e) => setWifi({ ...wifi, encryption: e.target.value as WifiFields['encryption'] })}
-                      className="w-full bg-zinc-950 border border-zinc-800 rounded-lg px-3 py-1.5 text-xs text-zinc-100 focus:outline-none"
+                      onChange={(e) =>
+                        setWifi({ ...wifi, encryption: e.target.value as 'WPA' | 'WEP' | 'nopass' })
+                      }
+                      className="w-full mt-1 bg-zinc-950 border border-zinc-800 rounded-lg px-3 py-2 text-xs text-zinc-100"
                     >
                       <option value="WPA">WPA / WPA2 / WPA3</option>
                       <option value="WEP">WEP</option>
                       <option value="nopass">None (Open Network)</option>
                     </select>
                   </div>
-                </div>
-
-                {wifi.encryption !== 'nopass' && (
                   <div>
-                    <label className="text-[11px] text-zinc-400 block mb-1">Wi-Fi Password</label>
+                    <label className="text-[11px] font-medium text-zinc-400">Password</label>
                     <input
                       type="text"
+                      disabled={wifi.encryption === 'nopass'}
                       value={wifi.password}
                       onChange={(e) => setWifi({ ...wifi, password: e.target.value })}
-                      className="w-full bg-zinc-950 border border-zinc-800 rounded-lg px-3 py-1.5 text-xs font-mono text-zinc-100 focus:outline-none"
+                      className="w-full mt-1 bg-zinc-950 border border-zinc-800 rounded-lg px-3 py-2 text-xs text-zinc-100 disabled:opacity-50"
                     />
                   </div>
-                )}
-
-                <label className="flex items-center gap-2 text-xs text-zinc-300 cursor-pointer pt-1">
-                  <input
-                    type="checkbox"
-                    checked={wifi.hidden}
-                    onChange={(e) => setWifi({ ...wifi, hidden: e.target.checked })}
-                    className="accent-emerald-500 rounded"
-                  />
-                  <span>Hidden SSID network</span>
-                </label>
+                </div>
               </div>
             )}
 
-            {activeTab === 'crypto' && (
+            {/* Crypto Address Form */}
+            {qrPreset === 'crypto' && (
               <div className="space-y-3">
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div>
-                    <label className="text-[11px] text-zinc-400 block mb-1">Blockchain Network</label>
+                    <label className="text-[11px] font-medium text-zinc-400">Network URI</label>
                     <select
-                      value={crypto.network}
-                      onChange={(e) => handleCryptoNetworkChange(e.target.value as CryptoNetwork)}
-                      className="w-full bg-zinc-950 border border-zinc-800 rounded-lg px-3 py-1.5 text-xs text-zinc-100 focus:outline-none"
+                      value={cryptoPay.chain}
+                      onChange={(e) =>
+                        setCryptoPay({
+                          ...cryptoPay,
+                          chain: e.target.value as 'ethereum' | 'bitcoin' | 'solana'
+                        })
+                      }
+                      className="w-full mt-1 bg-zinc-950 border border-zinc-800 rounded-lg px-3 py-2 text-xs text-zinc-100"
                     >
-                      {(Object.keys(CRYPTO_NETWORKS) as CryptoNetwork[]).map((net) => (
-                        <option key={net} value={net}>
-                          {CRYPTO_NETWORKS[net].label}
-                        </option>
-                      ))}
+                      <option value="ethereum">Ethereum / EVM (EIP-681)</option>
+                      <option value="bitcoin">Bitcoin (BIP-21)</option>
+                      <option value="solana">Solana Pay</option>
                     </select>
                   </div>
                   <div>
-                    <label className="text-[11px] text-zinc-400 block mb-1">
-                      Optional Amount ({CRYPTO_NETWORKS[crypto.network].symbol})
+                    <label className="text-[11px] font-medium text-zinc-400">
+                      Optional Amount
                     </label>
                     <input
-                      type="number"
-                      min="0"
-                      step="any"
-                      value={crypto.amount}
-                      onChange={(e) => setCrypto({ ...crypto, amount: e.target.value })}
-                      placeholder="e.g. 0.25"
-                      className="w-full bg-zinc-950 border border-zinc-800 rounded-lg px-3 py-1.5 text-xs font-mono text-zinc-100 focus:outline-none"
+                      type="text"
+                      value={cryptoPay.amount}
+                      onChange={(e) => setCryptoPay({ ...cryptoPay, amount: e.target.value })}
+                      placeholder="e.g. 0.05"
+                      className="w-full mt-1 bg-zinc-950 border border-zinc-800 rounded-lg px-3 py-2 text-xs font-mono text-zinc-100"
                     />
                   </div>
                 </div>
                 <div>
-                  <div className="flex items-center justify-between mb-1">
-                    <label className="text-[11px] text-zinc-400">
-                      Public {CRYPTO_NETWORKS[crypto.network].symbol} Address
-                    </label>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setCrypto({ ...crypto, address: CRYPTO_NETWORKS[crypto.network].sampleAddress })
-                      }
-                      className="text-[10px] text-emerald-400 hover:text-emerald-300"
-                    >
-                      Insert Sample {CRYPTO_NETWORKS[crypto.network].symbol} Address
-                    </button>
-                  </div>
+                  <label className="text-[11px] font-medium text-zinc-400">Wallet Address</label>
                   <input
                     type="text"
-                    value={crypto.address}
-                    onChange={(e) => setCrypto({ ...crypto, address: e.target.value })}
-                    placeholder={CRYPTO_NETWORKS[crypto.network].placeholder}
-                    className="w-full bg-zinc-950 border border-zinc-800 rounded-lg px-3 py-1.5 text-xs font-mono text-emerald-300 focus:outline-none"
+                    value={cryptoPay.address}
+                    onChange={(e) => setCryptoPay({ ...cryptoPay, address: e.target.value })}
+                    className="w-full mt-1 bg-zinc-950 border border-zinc-800 rounded-lg px-3 py-2 text-xs font-mono text-zinc-100"
                   />
                 </div>
-
-                {!isCryptoAddressValid && (
-                  <div className="px-3 py-2 bg-amber-950/40 border border-amber-800/60 rounded-lg text-amber-300 text-xs flex items-center gap-2">
-                    <AlertTriangle className="w-4 h-4 shrink-0 text-amber-400" />
-                    <span>
-                      Address format does not match a standard {CRYPTO_NETWORKS[crypto.network].symbol} public address.
-                    </span>
-                  </div>
-                )}
               </div>
             )}
 
-            {/* Vector Styling & Colors */}
-            <div className="pt-4 border-t border-zinc-800 space-y-4">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <span className="text-xs font-semibold text-zinc-200 flex items-center gap-1.5">
-                  <Palette className="w-4 h-4 text-emerald-400" />
-                  <span>Vector Appearance & Colors</span>
-                </span>
-                <div className="flex gap-1.5">
-                  {COLOR_PRESETS.map((preset) => (
-                    <button
-                      key={preset.name}
-                      onClick={() => {
-                        setFgColor(preset.fg);
-                        setBgColor(preset.bg);
-                      }}
-                      className="px-2 py-0.5 rounded text-[11px] bg-zinc-950 border border-zinc-800 hover:border-zinc-700 text-zinc-300 flex items-center gap-1.5 transition-colors"
-                    >
-                      <span
-                        className="w-2.5 h-2.5 rounded-full border border-zinc-600"
-                        style={{ backgroundColor: preset.fg }}
-                      />
-                      <span>{preset.name}</span>
-                    </button>
-                  ))}
-                </div>
+            {/* Style Controls */}
+            <div className="pt-3 border-t border-zinc-800 grid grid-cols-3 gap-3">
+              <div>
+                <label className="text-[11px] font-medium text-zinc-400 block mb-1">
+                  Foreground
+                </label>
+                <input
+                  type="color"
+                  value={qrDarkColor}
+                  onChange={(e) => setQrDarkColor(e.target.value)}
+                  className="w-full h-8 rounded cursor-pointer border border-zinc-700"
+                />
               </div>
-
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-                <div className="bg-zinc-950 p-2.5 rounded-xl border border-zinc-800">
-                  <label className="text-[10px] text-zinc-400 block mb-1">Foreground</label>
-                  <div className="flex items-center gap-2">
-                    <input
-                      type="color"
-                      value={fgColor}
-                      onChange={(e) => setFgColor(e.target.value)}
-                      className="w-6 h-6 rounded bg-transparent border-0 cursor-pointer"
-                    />
-                    <span className="font-mono text-[11px] text-zinc-300 uppercase">{fgColor}</span>
-                  </div>
-                </div>
-
-                <div className="bg-zinc-950 p-2.5 rounded-xl border border-zinc-800">
-                  <label className="text-[10px] text-zinc-400 block mb-1">Background</label>
-                  <div className="flex items-center gap-2">
-                    <input
-                      type="color"
-                      value={bgColor}
-                      onChange={(e) => setBgColor(e.target.value)}
-                      className="w-6 h-6 rounded bg-transparent border-0 cursor-pointer"
-                    />
-                    <span className="font-mono text-[11px] text-zinc-300 uppercase">{bgColor}</span>
-                  </div>
-                </div>
-
-                <div className="bg-zinc-950 p-2.5 rounded-xl border border-zinc-800">
-                  <label className="text-[10px] text-zinc-400 block mb-1">Module Shape</label>
-                  <select
-                    value={moduleStyle}
-                    onChange={(e) => setModuleStyle(e.target.value as QrModuleStyle)}
-                    className="w-full bg-transparent text-xs text-zinc-200 focus:outline-none"
-                  >
-                    <option value="square">Sharp Square</option>
-                    <option value="rounded">Rounded</option>
-                    <option value="dots">Circular Dots</option>
-                  </select>
-                </div>
-
-                <div className="bg-zinc-950 p-2.5 rounded-xl border border-zinc-800">
-                  <label className="text-[10px] text-zinc-400 block mb-1">Error Correction</label>
-                  <select
-                    value={logoDataUrl ? 'H' : eccLevel}
-                    disabled={Boolean(logoDataUrl)}
-                    onChange={(e) => setEccLevel(e.target.value as QrErrorLevel)}
-                    className="w-full bg-transparent text-xs text-zinc-200 focus:outline-none disabled:opacity-60"
-                  >
-                    <option value="L">Low (7%)</option>
-                    <option value="M">Medium (15%)</option>
-                    <option value="Q">Quartile (25%)</option>
-                    <option value="H">High (30%)</option>
-                  </select>
-                </div>
+              <div>
+                <label className="text-[11px] font-medium text-zinc-400 block mb-1">
+                  Background
+                </label>
+                <input
+                  type="color"
+                  value={qrBgColor}
+                  onChange={(e) => setQrBgColor(e.target.value)}
+                  className="w-full h-8 rounded cursor-pointer border border-zinc-700"
+                />
               </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 items-center pt-1">
-                <div className="bg-zinc-950 p-3 rounded-xl border border-zinc-800">
-                  <label className="text-[11px] text-zinc-400 block mb-1">
-                    Quiet Zone Border ({margin} modules)
-                  </label>
-                  <input
-                    type="range"
-                    min="0"
-                    max="6"
-                    value={margin}
-                    onChange={(e) => setMargin(parseInt(e.target.value, 10))}
-                    className="w-full accent-emerald-500"
-                  />
-                </div>
-
-                <div className="bg-zinc-950 p-3 rounded-xl border border-zinc-800 flex items-center justify-between gap-2">
-                  <div>
-                    <span className="text-xs font-medium text-zinc-200 block">Center Logo</span>
-                    <span className="text-[10px] text-zinc-500">Auto-sets ECC Level H</span>
-                  </div>
-                  <div className="flex items-center gap-2">
-                    <label className="cursor-pointer px-2.5 py-1.5 bg-zinc-800 hover:bg-zinc-700 rounded-lg text-xs text-zinc-200 flex items-center gap-1.5 transition-colors">
-                      <Upload className="w-3.5 h-3.5" />
-                      <span>{logoDataUrl ? 'Change' : 'Upload'}</span>
-                      <input
-                        type="file"
-                        accept="image/png,image/jpeg,image/webp"
-                        onChange={handleLogoUpload}
-                        className="hidden"
-                      />
-                    </label>
-                    {logoDataUrl && (
-                      <button
-                        onClick={() => setLogoDataUrl(null)}
-                        className="text-xs text-red-400 hover:text-red-300"
-                      >
-                        Remove
-                      </button>
-                    )}
-                  </div>
-                </div>
+              <div>
+                <label className="text-[11px] font-medium text-zinc-400 block mb-1">
+                  Error Correction
+                </label>
+                <select
+                  value={qrEcLevel}
+                  onChange={(e) => setQrEcLevel(e.target.value as 'L' | 'M' | 'Q' | 'H')}
+                  className="w-full h-8 bg-zinc-950 border border-zinc-800 rounded-lg px-2 text-xs text-zinc-100"
+                >
+                  <option value="L">L (7%)</option>
+                  <option value="M">M (15%)</option>
+                  <option value="Q">Q (25%)</option>
+                  <option value="H">H (30%)</option>
+                </select>
               </div>
-
-              {logoDataUrl && (
-                <div className="bg-zinc-950 p-3 rounded-xl border border-zinc-800">
-                  <label className="text-[11px] text-zinc-400 block mb-1">
-                    Center Logo Footprint ({logoScale}%)
-                  </label>
-                  <input
-                    type="range"
-                    min="15"
-                    max="28"
-                    value={logoScale}
-                    onChange={(e) => setLogoScale(parseInt(e.target.value, 10))}
-                    className="w-full accent-emerald-500"
-                  />
-                </div>
-              )}
             </div>
           </div>
 
-          {/* Right: Live Vector Preview & Multi-Format Export */}
-          <div className="lg:col-span-5 bg-zinc-900 border border-zinc-800 rounded-xl p-5 flex flex-col items-center gap-4">
-            <div className="w-full flex items-center justify-between border-b border-zinc-800 pb-3">
-              <span className="text-xs font-semibold text-zinc-200 flex items-center gap-1.5">
-                <QrCode className="w-4 h-4 text-emerald-400" />
-                <span>Live Vector Preview</span>
-              </span>
-              <button
-                onClick={handleCopySvg}
-                disabled={!svgString}
-                className="px-2.5 py-1 bg-zinc-800 hover:bg-zinc-700 disabled:opacity-40 text-zinc-200 text-xs rounded-lg flex items-center gap-1.5 transition-colors"
-              >
-                {copiedSvg ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
-                <span>{copiedSvg ? 'SVG Copied' : 'Copy SVG'}</span>
-              </button>
+          {/* Right Column: Live Vector Preview & Exports */}
+          <div className="lg:col-span-5 bg-zinc-900 border border-zinc-800 rounded-xl p-5 flex flex-col items-center justify-between space-y-4">
+            <div className="w-full flex items-center justify-between">
+              <span className="text-xs font-semibold text-zinc-200">Print-Ready Vector Output</span>
+              <span className="text-[11px] font-mono text-[#2C93E3]">512px PNG + SVG</span>
             </div>
 
-            <div className="w-full aspect-square max-w-[300px] rounded-xl bg-zinc-950 border border-zinc-800 p-4 flex items-center justify-center shadow-inner">
-              {qrError ? (
-                <div className="text-center text-xs text-red-400 flex flex-col items-center gap-2">
-                  <AlertCircle className="w-6 h-6" />
-                  <span>{qrError}</span>
-                </div>
-              ) : previewDataUri ? (
+            <div className="bg-zinc-950 border border-zinc-800 rounded-xl p-6 flex items-center justify-center w-full">
+              {studioPngUrl ? (
                 <img
-                  src={previewDataUri}
+                  src={studioPngUrl}
                   alt="Generated QR Code"
-                  className="w-full h-full object-contain rounded-lg shadow-md"
+                  className="w-52 h-52 rounded-lg border border-gray-200 shadow-xs"
                 />
-              ) : null}
+              ) : (
+                <div className="w-52 h-52 flex items-center justify-center text-xs text-zinc-400">
+                  Rendering QR…
+                </div>
+              )}
             </div>
 
-            {(contrastWarning.isInverted || contrastWarning.lowContrast) && (
-              <div className="w-full px-3 py-2 bg-amber-950/40 border border-amber-800/60 rounded-lg text-amber-300 text-xs flex items-center gap-2">
-                <AlertTriangle className="w-4 h-4 shrink-0 text-amber-400" />
-                <span>
-                  {contrastWarning.isInverted
-                    ? 'Inverted colors detected: Dark foreground on a light background scans reliably on all devices.'
-                    : 'Low contrast ratio: Increase contrast between foreground and background for faster camera scanning.'}
-                </span>
-              </div>
-            )}
-
-            <div className="w-full space-y-2.5 pt-2 border-t border-zinc-800">
+            <div className="w-full grid grid-cols-3 gap-2">
               <button
-                onClick={handleDownloadSvg}
-                disabled={!svgString}
-                className="w-full py-2.5 bg-emerald-600 hover:bg-emerald-500 disabled:opacity-40 text-white text-xs font-semibold rounded-lg flex items-center justify-center gap-2 transition-colors shadow-sm"
+                type="button"
+                onClick={downloadSvg}
+                className="py-2 px-3 bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold rounded-lg flex items-center justify-center gap-1.5 cursor-pointer"
               >
-                <Download className="w-4 h-4" />
-                <span>Download Vector .SVG (Infinite Scale)</span>
+                <Download className="w-3.5 h-3.5" />
+                <span>SVG</span>
               </button>
 
-              <div className="flex gap-2">
-                <select
-                  value={pngSize}
-                  onChange={(e) => setPngSize(parseInt(e.target.value, 10))}
-                  className="bg-zinc-950 border border-zinc-800 rounded-lg px-2.5 py-2 text-xs text-zinc-200 font-mono focus:outline-none"
-                >
-                  <option value={512}>512 × 512 px</option>
-                  <option value={1024}>1024 × 1024 px</option>
-                  <option value={2048}>2048 × 2048 px</option>
-                </select>
-
-                <button
-                  onClick={handleDownloadPng}
-                  disabled={!previewDataUri}
-                  className="flex-1 py-2 bg-zinc-800 hover:bg-zinc-700 disabled:opacity-40 text-zinc-100 text-xs font-semibold rounded-lg flex items-center justify-center gap-2 transition-colors"
+              {studioPngUrl && (
+                <a
+                  href={studioPngUrl}
+                  download={`devutils-qr-${qrPreset}.png`}
+                  className="py-2 px-3 bg-[#2C93E3] hover:bg-[#1D7EC9] text-white text-xs font-semibold rounded-lg flex items-center justify-center gap-1.5"
                 >
                   <Download className="w-3.5 h-3.5" />
-                  <span>Download High-Res .PNG</span>
-                </button>
-              </div>
-            </div>
+                  <span>PNG</span>
+                </a>
+              )}
 
-            <div className="w-full pt-2">
-              <span className="text-[10px] font-semibold uppercase tracking-wider text-zinc-500 block mb-1">
-                Raw Encoded Payload ({rawPayload.length} chars)
-              </span>
-              <pre className="w-full max-h-28 overflow-auto bg-zinc-950 border border-zinc-800/80 rounded-lg p-2.5 font-mono text-[11px] text-zinc-400 whitespace-pre-wrap break-all">
-                {rawPayload || '(empty)'}
-              </pre>
+              <button
+                type="button"
+                onClick={() => {
+                  navigator.clipboard.writeText(studioSvgString);
+                  setCopiedSvg(true);
+                  setTimeout(() => setCopiedSvg(false), 1600);
+                }}
+                className="py-2 px-3 bg-zinc-950 hover:bg-zinc-800 border border-zinc-800 text-zinc-200 text-xs font-semibold rounded-lg flex items-center justify-center gap-1.5 cursor-pointer"
+              >
+                {copiedSvg ? (
+                  <Check className="w-3.5 h-3.5 text-[#2C93E3]" />
+                ) : (
+                  <Copy className="w-3.5 h-3.5" />
+                )}
+                <span>{copiedSvg ? 'Copied' : 'Copy SVG'}</span>
+              </button>
             </div>
           </div>
         </div>

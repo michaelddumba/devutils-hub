@@ -424,7 +424,7 @@ export class PcAirSyncReceiver {
 }
 
 /**
- * Mobile Phone Sender: Streams 256KB binary frames over WebRTC P2P OR 4x parallel binary chunks via Relay
+ * Mobile Phone Controller: Two-way WebRTC P2P binary streaming (Phone <-> PC) + Pipelined Relay fallback
  */
 export class MobileAirSyncSender {
   private pc: RTCPeerConnection | null = null;
@@ -435,9 +435,21 @@ export class MobileAirSyncSender {
   private nextBinSeq = 0;
   private isClosed = false;
 
+  private activeIncomingFile: {
+    id: string;
+    name: string;
+    mime: string;
+    size: number;
+    receivedBytes: number;
+    startedAt: number;
+    chunks: ArrayBuffer[];
+  } | null = null;
+
   constructor(
     private callbacks: {
       onStateChange: (state: P2PConnectionState, detail?: string, mode?: SyncTransportMode) => void;
+      onIncomingProgress?: (progress: IncomingProgress | null) => void;
+      onItemReceived?: (item: ReceivedMediaItem) => void;
     }
   ) {}
 
@@ -504,6 +516,15 @@ export class MobileAirSyncSender {
             this.callbacks.onStateChange('connected', undefined, 'p2p');
           }
         };
+
+        // Receive files & text sent from PC Extension -> Phone
+        channel.onmessage = (msgEvent: MessageEvent) => {
+          if (typeof msgEvent.data === 'string') {
+            this.handleIncomingControl(JSON.parse(msgEvent.data) as ControlPacket);
+          } else if (msgEvent.data instanceof ArrayBuffer) {
+            this.appendIncomingChunk(msgEvent.data);
+          }
+        };
       };
 
       await pc.setRemoteDescription(new RTCSessionDescription(offerDesc));
@@ -529,6 +550,85 @@ export class MobileAirSyncSender {
         err instanceof Error ? err.message : 'Failed to pair with PC'
       );
     }
+  }
+
+  private handleIncomingControl(packet: ControlPacket) {
+    if (packet.kind === 'text') {
+      this.callbacks.onItemReceived?.({
+        id: packet.id,
+        kind: 'text',
+        name: 'Text Snippet',
+        mime: 'text/plain',
+        size: new TextEncoder().encode(packet.text).byteLength,
+        text: packet.text,
+        timestamp: new Date().toLocaleTimeString()
+      });
+    } else if (packet.kind === 'file-start') {
+      this.activeIncomingFile = {
+        id: packet.id,
+        name: packet.name,
+        mime: packet.mime,
+        size: packet.size,
+        receivedBytes: 0,
+        startedAt: performance.now(),
+        chunks: []
+      };
+      this.callbacks.onIncomingProgress?.({
+        id: packet.id,
+        name: packet.name,
+        receivedBytes: 0,
+        totalBytes: packet.size,
+        speedMBps: 0
+      });
+    } else if (
+      packet.kind === 'file-end' &&
+      this.activeIncomingFile &&
+      this.activeIncomingFile.id === packet.id
+    ) {
+      const elapsedSec = Math.max(
+        0.05,
+        (performance.now() - this.activeIncomingFile.startedAt) / 1000
+      );
+      const speedMBps = this.activeIncomingFile.size / (1024 * 1024) / elapsedSec;
+      const blob = new Blob(this.activeIncomingFile.chunks, {
+        type: this.activeIncomingFile.mime
+      });
+      const blobUrl = URL.createObjectURL(blob);
+
+      this.callbacks.onItemReceived?.({
+        id: this.activeIncomingFile.id,
+        kind: 'file',
+        name: this.activeIncomingFile.name,
+        mime: this.activeIncomingFile.mime,
+        size: this.activeIncomingFile.size,
+        blobUrl,
+        timestamp: new Date().toLocaleTimeString(),
+        speedMbps: `${speedMBps.toFixed(1)} MB/s`
+      });
+
+      this.activeIncomingFile = null;
+      this.callbacks.onIncomingProgress?.(null);
+    }
+  }
+
+  private appendIncomingChunk(chunk: ArrayBuffer) {
+    if (!this.activeIncomingFile) return;
+    this.activeIncomingFile.chunks.push(chunk);
+    this.activeIncomingFile.receivedBytes += chunk.byteLength;
+
+    const elapsedSec = Math.max(
+      0.05,
+      (performance.now() - this.activeIncomingFile.startedAt) / 1000
+    );
+    const speedMBps = this.activeIncomingFile.receivedBytes / (1024 * 1024) / elapsedSec;
+
+    this.callbacks.onIncomingProgress?.({
+      id: this.activeIncomingFile.id,
+      name: this.activeIncomingFile.name,
+      receivedBytes: this.activeIncomingFile.receivedBytes,
+      totalBytes: this.activeIncomingFile.size,
+      speedMBps
+    });
   }
 
   private async postControlPacket(packet: ControlPacket): Promise<void> {
@@ -570,7 +670,7 @@ export class MobileAirSyncSender {
     // 1. ULTRA-FAST PATH: Direct LAN WebRTC P2P DataChannel (50 - 120 MB/s)
     if (this.dc && this.dc.readyState === 'open') {
       const dc = this.dc;
-      dc.bufferedAmountLowThreshold = 1024 * 1024; // 1 MB
+      dc.bufferedAmountLowThreshold = 1024 * 1024;
       dc.send(
         JSON.stringify({
           kind: 'file-start',
@@ -639,14 +739,11 @@ export class MobileAirSyncSender {
         const encryptedFrame = await encryptBinaryFrame(cryptoKey, sliceBuffer);
 
         const seq = baseBinSeq + chunkIdx;
-        const res = await fetch(
-          `/api/sync?sessionId=${this.sessionId}&seq=${seq}`,
-          {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/octet-stream' },
-            body: encryptedFrame
-          }
-        );
+        const res = await fetch(`/api/sync?sessionId=${this.sessionId}&seq=${seq}`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/octet-stream' },
+          body: encryptedFrame
+        });
 
         if (!res.ok) {
           throw new Error(`Chunk ${chunkIdx} upload failed`);
@@ -676,6 +773,7 @@ export class MobileAirSyncSender {
       this.pc.close();
       this.pc = null;
     }
+    this.activeIncomingFile = null;
   }
 }
 
