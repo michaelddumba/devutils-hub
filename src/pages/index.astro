@@ -1,0 +1,25 @@
+---
+import BaseLayout from '../layouts/BaseLayout.astro';
+import { TOOLS } from '../data/tools';
+import ToolDirectory from '../components/ToolDirectory';
+---
+
+<BaseLayout
+  title="DevUtils Hub — Privacy-First Developer & Business Utilities"
+  description="Client-side PDF Studio, Invoice Builder, JSON Diff, Image & SVG Converter, QR Air Sync, and SaaS Runway calculators running 100% locally in your browser."
+>
+  <section class="mb-8 space-y-2.5">
+    <div class="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-[#F48120]/10 border border-[#F48120]/30 text-[#F48120] text-[11px] font-semibold">
+      <span class="w-1.5 h-1.5 rounded-full bg-[#F48120]"></span>
+      <span>100% Local Execution • Zero File Uploads</span>
+    </div>
+    <h1 class="text-2xl sm:text-4xl font-normal text-gray-900 tracking-tight">
+      Developer &amp; Business Utility Suite
+    </h1>
+    <p class="text-xs sm:text-sm text-gray-600 max-w-2xl">
+      Fast, offline-capable tools built with WebAssembly, Web Workers, and WebRTC. Press <kbd class="px-1.5 py-0.5 text-[11px] font-mono bg-[#F3F4F6] border border-gray-300 rounded text-gray-800">⌘K</kbd> or <kbd class="px-1.5 py-0.5 text-[11px] font-mono bg-[#F3F4F6] border border-gray-300 rounded text-gray-800">/</kbd> anywhere to jump between tools.
+    </p>
+  </section>
+
+  <ToolDirectory tools={TOOLS} client:load />
+</BaseLayout>

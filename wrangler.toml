@@ -1,0 +1,8 @@
+"$schema" = "./node_modules/wrangler/config-schema.json"
+name = "devutils-hub"
+pages_build_output_dir = "./dist"
+compatibility_date = "2026-11-01"
+
+[[kv_namespaces]]
+binding = "SYNC_KV"
+id = "aa0a7a760f074d439cccd2f25c089af7"

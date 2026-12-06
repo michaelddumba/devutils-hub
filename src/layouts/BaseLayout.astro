@@ -1,0 +1,72 @@
+---
+import { TOOLS } from '../data/tools';
+import CommandPalette from '../components/CommandPalette';
+import '../styles/global.css';
+
+interface Props {
+  title: string;
+  description?: string;
+  keywords?: string[];
+}
+
+const {
+  title,
+  description = 'Privacy-first, offline-capable developer and business utilities running 100% locally in your browser.',
+  keywords = []
+} = Astro.props;
+---
+
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>{title}</title>
+    <meta name="description" content={description} />
+    {keywords.length > 0 && <meta name="keywords" content={keywords.join(', ')} />}
+  </head>
+  <body class="bg-white text-gray-800 min-h-screen flex flex-col antialiased selection:bg-[#2C93E3]/20 selection:text-[#1F2937]">
+    <!-- Top Charcoal Header (#4A4A4A) + Orange Brand Accent (#F48120) -->
+    <header class="sticky top-0 z-40 bg-[#4A4A4A] text-white border-b-4 border-[#F48120] shadow-sm">
+      <div class="max-w-7xl mx-auto px-4 sm:px-6 h-14 flex items-center justify-between gap-4">
+        <a href="/" class="flex items-center gap-2.5 font-bold text-sm text-white tracking-tight">
+          <span class="w-7 h-7 rounded-lg bg-[#F48120] text-white flex items-center justify-center font-mono text-xs font-extrabold shadow-sm">
+            &gt;_
+          </span>
+          <span>DevUtils Hub</span>
+        </a>
+
+        <div class="flex items-center gap-3">
+          <button
+            type="button"
+            onclick="window.dispatchEvent(new CustomEvent('devutils:open-palette'))"
+            class="flex items-center gap-2.5 px-3 py-1.5 bg-white/10 hover:bg-white/20 border border-white/20 rounded-lg text-xs text-white transition-colors cursor-pointer"
+          >
+            <span>Quick Jump...</span>
+            <kbd class="px-1.5 py-0.5 text-[10px] font-mono bg-[#3A3A3A] border border-white/20 rounded text-gray-100">
+              ⌘K
+            </kbd>
+          </button>
+        </div>
+      </div>
+
+      <!-- Light Gray Sub-Strip (#F3F4F6) -->
+      <div class="bg-[#F3F4F6] border-b border-gray-200 text-[11px] text-gray-600">
+        <div class="max-w-7xl mx-auto px-4 sm:px-6 py-1.5 flex items-center justify-between">
+          <span>100% Client-Side Execution • Zero Server Storage</span>
+          <span class="hidden sm:inline font-mono text-[#2C93E3] font-medium">WebAssembly • Web Workers • WebRTC</span>
+        </div>
+      </div>
+    </header>
+
+    <main class="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 py-8 bg-white">
+      <slot />
+    </main>
+
+    <footer class="bg-[#F3F4F6] border-t border-gray-200 py-6 text-center text-xs text-gray-500">
+      DevUtils Hub • Zero Server Storage • 100% Client-Side Execution
+    </footer>
+
+    <CommandPalette tools={TOOLS} client:load />
+  </body>
+</html>
