@@ -18,7 +18,14 @@ export interface IncomingProgress {
   speedMBps: number;
 }
 
-export type P2PConnectionState = 'initializing' | 'waiting' | 'connecting' | 'connected' | 'disconnected' | 'error';
+export type P2PConnectionState =
+  | 'initializing'
+  | 'waiting'
+  | 'connecting'
+  | 'connected'
+  | 'disconnected'
+  | 'error';
+
 export type SyncTransportMode = 'p2p' | 'relay';
 
 const ICE_SERVERS: RTCIceServer[] = [
@@ -27,11 +34,8 @@ const ICE_SERVERS: RTCIceServer[] = [
   { urls: 'stun:stun1.l.google.com:19302' }
 ];
 
-// 256 KB binary frames for WebRTC DataChannel (saturates gigabit / Wi-Fi 6 LAN)
 const P2P_CHUNK_SIZE = 256 * 1024;
-const P2P_MAX_BUFFER = 4 * 1024 * 1024; // 4 MB high-water mark
-
-// 1.5 MB binary chunks with 4 parallel workers for HTTP/KV fallback
+const P2P_MAX_BUFFER = 4 * 1024 * 1024;
 const RELAY_CHUNK_SIZE = 1536 * 1024;
 const RELAY_CONCURRENCY = 4;
 
@@ -127,9 +131,6 @@ export async function decryptSignalingJson<T>(
   return JSON.parse(new TextDecoder().decode(plainBuf)) as T;
 }
 
-/**
- * Encrypts a raw binary slice into [12-byte IV || AES-GCM Ciphertext] with zero base64 overhead
- */
 async function encryptBinaryFrame(cryptoKey: CryptoKey, plainBuffer: ArrayBuffer): Promise<Uint8Array> {
   const iv = window.crypto.getRandomValues(new Uint8Array(12));
   const cipherBuffer = await window.crypto.subtle.encrypt({ name: 'AES-GCM', iv }, cryptoKey, plainBuffer);
@@ -179,9 +180,6 @@ function waitForIceGathering(pc: RTCPeerConnection, timeoutMs = 4000): Promise<v
   });
 }
 
-/**
- * PC Host Controller: Receives high-speed WebRTC P2P binary streams OR pipelined E2E relay chunks
- */
 export class PcAirSyncReceiver {
   private pc: RTCPeerConnection | null = null;
   private dc: RTCDataChannel | null = null;
@@ -223,7 +221,6 @@ export class PcAirSyncReceiver {
     const pc = new RTCPeerConnection({ iceServers: ICE_SERVERS });
     this.pc = pc;
 
-    // Receive live phone screen video stream
     pc.ontrack = (event: RTCTrackEvent) => {
       if (this.isClosed) return;
       const stream = event.streams[0] || new MediaStream([event.track]);
@@ -270,7 +267,11 @@ export class PcAirSyncReceiver {
         if (!this.isConnected) {
           const pairRes = await fetch(`/api/sync?sessionId=${sessionId}&role=paired`);
           if (pairRes.ok) {
-            const pairData = (await pairRes.json()) as { ready: boolean; iv?: string; ciphertext?: string };
+            const pairData = (await pairRes.json()) as {
+              ready: boolean;
+              iv?: string;
+              ciphertext?: string;
+            };
             if (pairData.ready && pairData.iv && pairData.ciphertext) {
               await decryptSignalingJson(cryptoKey, pairData.iv, pairData.ciphertext);
               this.isConnected = true;
@@ -283,7 +284,11 @@ export class PcAirSyncReceiver {
         if (this.pc && !this.pc.remoteDescription) {
           const ansRes = await fetch(`/api/sync?sessionId=${sessionId}&role=answer`);
           if (ansRes.ok) {
-            const ansData = (await ansRes.json()) as { ready: boolean; iv?: string; ciphertext?: string };
+            const ansData = (await ansRes.json()) as {
+              ready: boolean;
+              iv?: string;
+              ciphertext?: string;
+            };
             if (ansData.ready && ansData.iv && ansData.ciphertext) {
               const answerDesc = await decryptSignalingJson<RTCSessionDescriptionInit>(
                 cryptoKey,
@@ -299,7 +304,11 @@ export class PcAirSyncReceiver {
         while (!this.isClosed) {
           const seqRes = await fetch(`/api/sync?sessionId=${sessionId}&seq=${this.nextControlSeq}`);
           if (!seqRes.ok) break;
-          const seqData = (await seqRes.json()) as { ready: boolean; iv?: string; ciphertext?: string };
+          const seqData = (await seqRes.json()) as {
+            ready: boolean;
+            iv?: string;
+            ciphertext?: string;
+          };
           if (!seqData.ready || !seqData.iv || !seqData.ciphertext) break;
 
           receivedWork = true;
@@ -459,9 +468,6 @@ export class PcAirSyncReceiver {
   }
 }
 
-/**
- * Mobile Phone Controller: Two-way WebRTC P2P binary streaming (Phone <-> PC) + Pipelined Relay fallback
- */
 export class MobileAirSyncSender {
   private pc: RTCPeerConnection | null = null;
   private dc: RTCDataChannel | null = null;
@@ -589,32 +595,46 @@ export class MobileAirSyncSender {
   }
 
   /**
-   * Starts live phone-to-PC screen casting over the existing WebRTC P2P tunnel
+   * Streams screen if supported by the browser, or automatically falls back
+   * to the mobile rear camera (getUserMedia) on Android/iOS browsers.
    */
-  async startScreenCast(): Promise<void> {
+  async startScreenCast(facingMode: 'environment' | 'user' = 'environment'): Promise<void> {
     if (!this.pc || !this.dc || this.dc.readyState !== 'open') {
-      throw new Error('Wait for "P2P Connected (LAN)" before starting screen cast.');
+      throw new Error('Wait for "P2P Connected (LAN)" before starting live stream.');
     }
 
-    if (!navigator.mediaDevices || typeof navigator.mediaDevices.getDisplayMedia !== 'function') {
-      throw new Error(
-        'Screen capture is not supported in this mobile browser (iOS Safari restricts getDisplayMedia; use Android Chrome/Edge).'
-      );
+    if (!navigator.mediaDevices) {
+      throw new Error('Media capture requires HTTPS.');
     }
 
     this.stopScreenCast();
 
-    const stream = await navigator.mediaDevices.getDisplayMedia({
-      video: {
-        frameRate: { ideal: 30, max: 60 },
-        width: { ideal: 1080 }
-      },
-      audio: false
-    });
+    let stream: MediaStream;
+    if (typeof navigator.mediaDevices.getDisplayMedia === 'function') {
+      stream = await navigator.mediaDevices.getDisplayMedia({
+        video: {
+          frameRate: { ideal: 30, max: 60 },
+          width: { ideal: 1080 }
+        },
+        audio: false
+      });
+    } else if (typeof navigator.mediaDevices.getUserMedia === 'function') {
+      stream = await navigator.mediaDevices.getUserMedia({
+        video: {
+          facingMode,
+          width: { ideal: 1280 },
+          height: { ideal: 720 },
+          frameRate: { ideal: 30 }
+        },
+        audio: false
+      });
+    } else {
+      throw new Error('Camera and screen capture are unavailable in this browser.');
+    }
 
     const videoTrack = stream.getVideoTracks()[0];
     if (!videoTrack) {
-      throw new Error('No screen video track captured.');
+      throw new Error('No video track captured.');
     }
 
     this.screenStream = stream;
@@ -724,6 +744,7 @@ export class MobileAirSyncSender {
       this.callbacks.onIncomingProgress?.(null);
     }
   }
+
   private appendIncomingChunk(chunk: ArrayBuffer) {
     if (!this.activeIncomingFile) return;
     this.activeIncomingFile.chunks.push(chunk);
@@ -780,7 +801,6 @@ export class MobileAirSyncSender {
   async sendFile(file: File, onProgress: (pct: number) => void): Promise<void> {
     const id = Math.random().toString(36).slice(2, 9);
 
-    // 1. ULTRA-FAST PATH: Direct LAN WebRTC P2P DataChannel (50 - 120 MB/s)
     if (this.dc && this.dc.readyState === 'open') {
       const dc = this.dc;
       dc.bufferedAmountLowThreshold = 1024 * 1024;
@@ -797,7 +817,7 @@ export class MobileAirSyncSender {
       let offset = 0;
       while (offset < file.size) {
         if (dc.readyState !== 'open') {
-          throw new Error('P2P connection interrupted mid-transfer');
+          throw new Error('P2P connection closed mid-transfer');
         }
 
         if (dc.bufferedAmount > P2P_MAX_BUFFER) {
@@ -822,7 +842,6 @@ export class MobileAirSyncSender {
       return;
     }
 
-    // 2. PIPELINED BINARY RELAY FALLBACK (4 parallel 1.5 MB AES-GCM binary streams)
     if (!this.cryptoKey) throw new Error('Encryption key missing');
     const cryptoKey = this.cryptoKey;
     const totalChunks = Math.max(1, Math.ceil(file.size / RELAY_CHUNK_SIZE));
