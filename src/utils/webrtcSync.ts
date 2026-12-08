@@ -153,7 +153,10 @@ async function decryptBinaryFrame(cryptoKey: CryptoKey, frameBuffer: ArrayBuffer
 type ControlPacket =
   | { kind: 'text'; id: string; text: string }
   | { kind: 'file-start'; id: string; name: string; mime: string; size: number; totalBinaryChunks?: number }
-  | { kind: 'file-end'; id: string };
+  | { kind: 'file-end'; id: string }
+  | { kind: 'rtc-offer'; sdp: RTCSessionDescriptionInit }
+  | { kind: 'rtc-answer'; sdp: RTCSessionDescriptionInit }
+  | { kind: 'cast-stop' };
 
 function waitForIceGathering(pc: RTCPeerConnection, timeoutMs = 4000): Promise<void> {
   if (pc.iceGatheringState === 'complete') return Promise.resolve();
@@ -181,6 +184,7 @@ function waitForIceGathering(pc: RTCPeerConnection, timeoutMs = 4000): Promise<v
  */
 export class PcAirSyncReceiver {
   private pc: RTCPeerConnection | null = null;
+  private dc: RTCDataChannel | null = null;
   private pollTimer: ReturnType<typeof setTimeout> | null = null;
   private isClosed = false;
   private nextControlSeq = 0;
@@ -203,6 +207,7 @@ export class PcAirSyncReceiver {
       onStateChange: (state: P2PConnectionState, detail?: string, mode?: SyncTransportMode) => void;
       onProgress: (progress: IncomingProgress | null) => void;
       onItemReceived: (item: ReceivedMediaItem) => void;
+      onRemoteStream?: (stream: MediaStream | null) => void;
     }
   ) {}
 
@@ -218,8 +223,19 @@ export class PcAirSyncReceiver {
     const pc = new RTCPeerConnection({ iceServers: ICE_SERVERS });
     this.pc = pc;
 
+    // Receive live phone screen video stream
+    pc.ontrack = (event: RTCTrackEvent) => {
+      if (this.isClosed) return;
+      const stream = event.streams[0] || new MediaStream([event.track]);
+      this.callbacks.onRemoteStream?.(stream);
+      event.track.onended = () => {
+        if (!this.isClosed) this.callbacks.onRemoteStream?.(null);
+      };
+    };
+
     const dc = pc.createDataChannel('airsync-media', { ordered: true });
     dc.binaryType = 'arraybuffer';
+    this.dc = dc;
     this.attachDataChannel(dc);
 
     const offer = await pc.createOffer();
@@ -246,13 +262,11 @@ export class PcAirSyncReceiver {
 
     this.callbacks.onStateChange('waiting');
 
-    // Adaptive polling: 50ms when actively transferring via relay, 500ms when idle
     const pollLoop = async () => {
       if (this.isClosed) return;
       let receivedWork = false;
 
       try {
-        // 1. Check for instant pairing notification
         if (!this.isConnected) {
           const pairRes = await fetch(`/api/sync?sessionId=${sessionId}&role=paired`);
           if (pairRes.ok) {
@@ -266,7 +280,6 @@ export class PcAirSyncReceiver {
           }
         }
 
-        // 2. Check for WebRTC SDP Answer (upgrades transport to direct LAN P2P)
         if (this.pc && !this.pc.remoteDescription) {
           const ansRes = await fetch(`/api/sync?sessionId=${sessionId}&role=answer`);
           if (ansRes.ok) {
@@ -283,7 +296,6 @@ export class PcAirSyncReceiver {
           }
         }
 
-        // 3. Drain control packets (text, file-start, file-end)
         while (!this.isClosed) {
           const seqRes = await fetch(`/api/sync?sessionId=${sessionId}&seq=${this.nextControlSeq}`);
           if (!seqRes.ok) break;
@@ -297,10 +309,9 @@ export class PcAirSyncReceiver {
             seqData.ciphertext
           );
           this.nextControlSeq++;
-          this.handleControlPacket(packet);
+          await this.handleControlPacket(packet);
         }
 
-        // 4. Drain raw binary file chunks as fast as they land in KV
         while (!this.isClosed && this.activeFile) {
           const binRes = await fetch(`/api/sync?sessionId=${sessionId}&seq=${this.nextBinSeq}&bin=1`);
           if (binRes.status !== 200) break;
@@ -324,7 +335,27 @@ export class PcAirSyncReceiver {
     this.pollTimer = setTimeout(pollLoop, 300);
   }
 
-  private handleControlPacket(packet: ControlPacket) {
+  private async handleControlPacket(packet: ControlPacket) {
+    if (packet.kind === 'rtc-offer' && this.pc && this.dc) {
+      await this.pc.setRemoteDescription(new RTCSessionDescription(packet.sdp));
+      const answer = await this.pc.createAnswer();
+      await this.pc.setLocalDescription(answer);
+      if (this.pc.localDescription && this.dc.readyState === 'open') {
+        this.dc.send(
+          JSON.stringify({
+            kind: 'rtc-answer',
+            sdp: this.pc.localDescription
+          } satisfies ControlPacket)
+        );
+      }
+      return;
+    }
+
+    if (packet.kind === 'cast-stop') {
+      this.callbacks.onRemoteStream?.(null);
+      return;
+    }
+
     if (packet.kind === 'text') {
       this.callbacks.onItemReceived({
         id: packet.id,
@@ -354,7 +385,7 @@ export class PcAirSyncReceiver {
       });
     } else if (packet.kind === 'file-end' && this.activeFile && this.activeFile.id === packet.id) {
       const elapsedSec = Math.max(0.05, (performance.now() - this.activeFile.startedAt) / 1000);
-      const speedMBps = (this.activeFile.size / (1024 * 1024)) / elapsedSec;
+      const speedMBps = this.activeFile.size / (1024 * 1024) / elapsedSec;
       const blob = new Blob(this.activeFile.chunks, { type: this.activeFile.mime });
       const blobUrl = URL.createObjectURL(blob);
 
@@ -380,7 +411,7 @@ export class PcAirSyncReceiver {
     this.activeFile.receivedBytes += chunk.byteLength;
 
     const elapsedSec = Math.max(0.05, (performance.now() - this.activeFile.startedAt) / 1000);
-    const speedMBps = (this.activeFile.receivedBytes / (1024 * 1024)) / elapsedSec;
+    const speedMBps = this.activeFile.receivedBytes / (1024 * 1024) / elapsedSec;
 
     this.callbacks.onProgress({
       id: this.activeFile.id,
@@ -402,7 +433,7 @@ export class PcAirSyncReceiver {
     dc.onmessage = (event: MessageEvent) => {
       if (typeof event.data === 'string') {
         const msg = JSON.parse(event.data) as ControlPacket;
-        this.handleControlPacket(msg);
+        void this.handleControlPacket(msg);
       } else if (event.data instanceof ArrayBuffer) {
         this.appendBinaryChunk(event.data);
       }
@@ -411,9 +442,14 @@ export class PcAirSyncReceiver {
 
   cleanup() {
     this.isClosed = true;
+    this.callbacks.onRemoteStream?.(null);
     if (this.pollTimer) {
       clearTimeout(this.pollTimer);
       this.pollTimer = null;
+    }
+    if (this.dc) {
+      this.dc.close();
+      this.dc = null;
     }
     if (this.pc) {
       this.pc.close();
@@ -429,6 +465,8 @@ export class PcAirSyncReceiver {
 export class MobileAirSyncSender {
   private pc: RTCPeerConnection | null = null;
   private dc: RTCDataChannel | null = null;
+  private screenStream: MediaStream | null = null;
+  private videoSender: RTCRtpSender | null = null;
   private sessionId = '';
   private cryptoKey: CryptoKey | null = null;
   private nextControlSeq = 0;
@@ -450,6 +488,7 @@ export class MobileAirSyncSender {
       onStateChange: (state: P2PConnectionState, detail?: string, mode?: SyncTransportMode) => void;
       onIncomingProgress?: (progress: IncomingProgress | null) => void;
       onItemReceived?: (item: ReceivedMediaItem) => void;
+      onScreenCastChange?: (isCasting: boolean) => void;
     }
   ) {}
 
@@ -484,7 +523,6 @@ export class MobileAirSyncSender {
         offerData.ciphertext
       );
 
-      // Instant pairing handshake
       const encryptedPair = await encryptSignalingJson(cryptoKey, { pairedAt: Date.now() });
       const pairPost = await fetch('/api/sync', {
         method: 'POST',
@@ -502,7 +540,6 @@ export class MobileAirSyncSender {
         this.callbacks.onStateChange('connected', undefined, 'relay');
       }
 
-      // Establish direct LAN WebRTC DataChannel
       const pc = new RTCPeerConnection({ iceServers: ICE_SERVERS });
       this.pc = pc;
 
@@ -517,10 +554,9 @@ export class MobileAirSyncSender {
           }
         };
 
-        // Receive files & text sent from PC Extension -> Phone
         channel.onmessage = (msgEvent: MessageEvent) => {
           if (typeof msgEvent.data === 'string') {
-            this.handleIncomingControl(JSON.parse(msgEvent.data) as ControlPacket);
+            void this.handleIncomingControl(JSON.parse(msgEvent.data) as ControlPacket);
           } else if (msgEvent.data instanceof ArrayBuffer) {
             this.appendIncomingChunk(msgEvent.data);
           }
@@ -552,7 +588,85 @@ export class MobileAirSyncSender {
     }
   }
 
-  private handleIncomingControl(packet: ControlPacket) {
+  /**
+   * Starts live phone-to-PC screen casting over the existing WebRTC P2P tunnel
+   */
+  async startScreenCast(): Promise<void> {
+    if (!this.pc || !this.dc || this.dc.readyState !== 'open') {
+      throw new Error('Wait for "P2P Connected (LAN)" before starting screen cast.');
+    }
+
+    if (!navigator.mediaDevices || typeof navigator.mediaDevices.getDisplayMedia !== 'function') {
+      throw new Error(
+        'Screen capture is not supported in this mobile browser (iOS Safari restricts getDisplayMedia; use Android Chrome/Edge).'
+      );
+    }
+
+    this.stopScreenCast();
+
+    const stream = await navigator.mediaDevices.getDisplayMedia({
+      video: {
+        frameRate: { ideal: 30, max: 60 },
+        width: { ideal: 1080 }
+      },
+      audio: false
+    });
+
+    const videoTrack = stream.getVideoTracks()[0];
+    if (!videoTrack) {
+      throw new Error('No screen video track captured.');
+    }
+
+    this.screenStream = stream;
+    this.videoSender = this.pc.addTrack(videoTrack, stream);
+
+    videoTrack.onended = () => {
+      this.stopScreenCast();
+    };
+
+    const offer = await this.pc.createOffer();
+    await this.pc.setLocalDescription(offer);
+
+    if (this.pc.localDescription) {
+      this.dc.send(
+        JSON.stringify({
+          kind: 'rtc-offer',
+          sdp: this.pc.localDescription
+        } satisfies ControlPacket)
+      );
+    }
+
+    this.callbacks.onScreenCastChange?.(true);
+  }
+
+  stopScreenCast(): void {
+    if (this.screenStream) {
+      this.screenStream.getTracks().forEach((t) => t.stop());
+      this.screenStream = null;
+    }
+
+    if (this.pc && this.videoSender) {
+      try {
+        this.pc.removeTrack(this.videoSender);
+      } catch {
+        // Ignore if already closed
+      }
+      this.videoSender = null;
+    }
+
+    if (this.dc && this.dc.readyState === 'open') {
+      this.dc.send(JSON.stringify({ kind: 'cast-stop' } satisfies ControlPacket));
+    }
+
+    this.callbacks.onScreenCastChange?.(false);
+  }
+
+  private async handleIncomingControl(packet: ControlPacket) {
+    if (packet.kind === 'rtc-answer' && this.pc) {
+      await this.pc.setRemoteDescription(new RTCSessionDescription(packet.sdp));
+      return;
+    }
+
     if (packet.kind === 'text') {
       this.callbacks.onItemReceived?.({
         id: packet.id,
@@ -610,7 +724,6 @@ export class MobileAirSyncSender {
       this.callbacks.onIncomingProgress?.(null);
     }
   }
-
   private appendIncomingChunk(chunk: ArrayBuffer) {
     if (!this.activeIncomingFile) return;
     this.activeIncomingFile.chunks.push(chunk);
@@ -765,6 +878,7 @@ export class MobileAirSyncSender {
 
   cleanup() {
     this.isClosed = true;
+    this.stopScreenCast();
     if (this.dc) {
       this.dc.close();
       this.dc = null;

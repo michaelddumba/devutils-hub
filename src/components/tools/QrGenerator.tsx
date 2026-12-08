@@ -19,7 +19,11 @@ import {
   Laptop,
   ScanLine,
   FileText,
-  Image as ImageIcon
+  Image as ImageIcon,
+  Cast,
+  StopCircle,
+  PictureInPicture2,
+  Camera
 } from 'lucide-react';
 import {
   parseAirSyncPayload,
@@ -51,6 +55,7 @@ export default function QrGenerator() {
   const [pcTransportMode, setPcTransportMode] = useState<SyncTransportMode>('relay');
   const [pcProgress, setPcProgress] = useState<IncomingProgress | null>(null);
   const [pcItems, setPcItems] = useState<ReceivedMediaItem[]>([]);
+  const [pcRemoteStream, setPcRemoteStream] = useState<MediaStream | null>(null);
   const [copiedPairing, setCopiedPairing] = useState<boolean>(false);
 
   // Mobile Sender & Receiver State
@@ -63,11 +68,13 @@ export default function QrGenerator() {
   const [mobileSendToast, setMobileSendToast] = useState<string>('');
   const [mobileIncomingProgress, setMobileIncomingProgress] = useState<IncomingProgress | null>(null);
   const [mobileReceivedItems, setMobileReceivedItems] = useState<ReceivedMediaItem[]>([]);
+  const [isMobileCasting, setIsMobileCasting] = useState<boolean>(false);
   const [manualPairingInput, setManualPairingInput] = useState<string>('');
 
   const pcReceiverRef = useRef<PcAirSyncReceiver | null>(null);
   const mobileSenderRef = useRef<MobileAirSyncSender | null>(null);
   const mobileFileInputRef = useRef<HTMLInputElement>(null);
+  const pcVideoRef = useRef<HTMLVideoElement>(null);
 
   // Custom QR Studio State
   const [qrPreset, setQrPreset] = useState<QrPreset>('url');
@@ -99,6 +106,13 @@ export default function QrGenerator() {
   const [studioSvgString, setStudioSvgString] = useState<string>('');
   const [copiedSvg, setCopiedSvg] = useState<boolean>(false);
 
+  // Attach incoming live screen stream to <video>
+  useEffect(() => {
+    if (pcVideoRef.current) {
+      pcVideoRef.current.srcObject = pcRemoteStream;
+    }
+  }, [pcRemoteStream]);
+
   // Check URL hash on load & hashchange for mobile pairing mode
   useEffect(() => {
     const checkHash = () => {
@@ -117,6 +131,7 @@ export default function QrGenerator() {
   const startPcSession = async () => {
     pcReceiverRef.current?.cleanup();
     setPcDetail('');
+    setPcRemoteStream(null);
     const { sessionId, keyB64, cryptoKey } = await generateSyncCredentials();
     const origin = window.location.origin;
     const pairingUri = `${origin}/tools/qr-vcard-generator#sync=${sessionId}.${keyB64}`;
@@ -137,7 +152,8 @@ export default function QrGenerator() {
         if (mode) setPcTransportMode(mode);
       },
       onProgress: (progress) => setPcProgress(progress),
-      onItemReceived: (item) => setPcItems((prev) => [item, ...prev])
+      onItemReceived: (item) => setPcItems((prev) => [item, ...prev]),
+      onRemoteStream: (stream) => setPcRemoteStream(stream)
     });
 
     pcReceiverRef.current = receiver;
@@ -158,6 +174,7 @@ export default function QrGenerator() {
     if (!pairedTarget) return;
 
     setMobileError('');
+    setIsMobileCasting(false);
     const sender = new MobileAirSyncSender({
       onStateChange: (state, detail, mode) => {
         setMobileStatus(state);
@@ -165,7 +182,8 @@ export default function QrGenerator() {
         if (mode) setMobileTransportMode(mode);
       },
       onIncomingProgress: (progress) => setMobileIncomingProgress(progress),
-      onItemReceived: (item) => setMobileReceivedItems((prev) => [item, ...prev])
+      onItemReceived: (item) => setMobileReceivedItems((prev) => [item, ...prev]),
+      onScreenCastChange: (casting) => setIsMobileCasting(casting)
     });
 
     mobileSenderRef.current = sender;
@@ -176,6 +194,49 @@ export default function QrGenerator() {
       mobileSenderRef.current = null;
     };
   }, [pairedTarget]);
+
+  // Mobile: Toggle Live Phone-to-PC Screen Cast
+  const toggleMobileScreenCast = async () => {
+    if (!mobileSenderRef.current) return;
+    setMobileError('');
+    try {
+      if (isMobileCasting) {
+        mobileSenderRef.current.stopScreenCast();
+      } else {
+        await mobileSenderRef.current.startScreenCast();
+      }
+    } catch (err: unknown) {
+      setMobileError(err instanceof Error ? err.message : 'Unable to start screen cast');
+    }
+  };
+
+  // PC: Capture PNG Snapshot from Live Cast Stream
+  const capturePcCastSnapshot = () => {
+    const video = pcVideoRef.current;
+    if (!video || !video.videoWidth) return;
+    const canvas = document.createElement('canvas');
+    canvas.width = video.videoWidth;
+    canvas.height = video.videoHeight;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+    canvas.toBlob((blob) => {
+      if (!blob) return;
+      const blobUrl = URL.createObjectURL(blob);
+      setPcItems((prev) => [
+        {
+          id: Math.random().toString(36).slice(2, 9),
+          kind: 'file',
+          name: `phone-cast-${Date.now()}.png`,
+          mime: 'image/png',
+          size: blob.size,
+          blobUrl,
+          timestamp: new Date().toLocaleTimeString()
+        },
+        ...prev
+      ]);
+    }, 'image/png');
+  };
 
   // Mobile: Send Text/Link to PC
   const handleMobileSendText = async (e: React.FormEvent) => {
@@ -392,6 +453,42 @@ export default function QrGenerator() {
             </div>
           )}
 
+          {/* Live Phone Screen Cast Card */}
+          <div className="bg-zinc-950 border border-zinc-800 rounded-xl p-4 flex items-center justify-between gap-3">
+            <div>
+              <h2 className="text-xs font-semibold text-zinc-100 flex items-center gap-1.5">
+                <Cast className="w-3.5 h-3.5 text-[#F48120]" />
+                <span>Live Phone Screen Cast</span>
+              </h2>
+              <p className="text-[11px] text-zinc-400">
+                Mirror your phone screen to PC at 30–60 FPS over LAN WebRTC.
+              </p>
+            </div>
+
+            <button
+              type="button"
+              disabled={mobileTransportMode !== 'p2p'}
+              onClick={toggleMobileScreenCast}
+              className={`px-3.5 py-2 rounded-lg text-xs font-semibold flex items-center gap-1.5 shrink-0 transition-colors cursor-pointer disabled:opacity-50 ${
+                isMobileCasting
+                  ? 'bg-red-600 hover:bg-red-500 text-white'
+                  : 'bg-[#F48120] hover:bg-[#DC6E12] text-white'
+              }`}
+            >
+              {isMobileCasting ? (
+                <>
+                  <StopCircle className="w-3.5 h-3.5" />
+                  <span>Stop Cast</span>
+                </>
+              ) : (
+                <>
+                  <Cast className="w-3.5 h-3.5" />
+                  <span>Cast Screen</span>
+                </>
+              )}
+            </button>
+          </div>
+
           {/* Phone -> PC File & Photo Dropzone */}
           <div className="bg-zinc-950 border border-zinc-800 rounded-xl p-4 space-y-3">
             <h2 className="text-xs font-semibold uppercase tracking-wider text-zinc-400">
@@ -551,7 +648,7 @@ export default function QrGenerator() {
         </div>
       )}
 
-      {/* PC HOST VIEW (QR Code + Live Incoming Media Feed) */}
+      {/* PC HOST VIEW (QR Code + Live Screen Cast + Incoming Media Feed) */}
       {activeTab === 'airsync' && !pairedTarget && (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
           {/* Left Column: Pairing QR Code */}
@@ -633,7 +730,7 @@ export default function QrGenerator() {
               )}
             </div>
 
-            {/* Manual Pairing Input (If pasting a link from another PC) */}
+            {/* Manual Pairing Input */}
             <form onSubmit={handleManualPair} className="pt-3 border-t border-zinc-800 space-y-1.5">
               <label className="text-[11px] font-medium text-zinc-400 flex items-center gap-1">
                 <ScanLine className="w-3 h-3 text-[#2C93E3]" />
@@ -657,8 +754,50 @@ export default function QrGenerator() {
             </form>
           </div>
 
-          {/* Right Column: Live Received Files, Media & Text Feed */}
+          {/* Right Column: Live Screen Cast + Received Files, Media & Text Feed */}
           <div className="lg:col-span-7 bg-zinc-900 border border-zinc-800 rounded-xl p-5 flex flex-col space-y-4">
+            {/* Live Phone Screen Mirroring Player */}
+            {pcRemoteStream && (
+              <div className="bg-zinc-950 border border-[#2C93E3] rounded-xl p-3.5 space-y-2.5">
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-semibold text-[#2C93E3] flex items-center gap-1.5">
+                    <span className="w-2 h-2 rounded-full bg-red-500 animate-pulse" />
+                    Live Phone Screen Mirror
+                  </span>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={capturePcCastSnapshot}
+                      className="px-2.5 py-1 bg-zinc-900 hover:bg-zinc-800 border border-zinc-700 rounded-md text-[11px] font-medium text-zinc-200 flex items-center gap-1 cursor-pointer"
+                      title="Save full-resolution PNG snapshot"
+                    >
+                      <Camera className="w-3 h-3 text-[#F48120]" />
+                      <span>Snapshot</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => pcVideoRef.current?.requestPictureInPicture?.()}
+                      className="px-2.5 py-1 bg-[#2C93E3] hover:bg-[#1D7EC9] rounded-md text-[11px] font-semibold text-white flex items-center gap-1 cursor-pointer"
+                      title="Pop out into floating Picture-in-Picture window"
+                    >
+                      <PictureInPicture2 className="w-3 h-3" />
+                      <span>PiP</span>
+                    </button>
+                  </div>
+                </div>
+
+                <div className="bg-black rounded-lg overflow-hidden flex items-center justify-center max-h-[420px]">
+                  <video
+                    ref={pcVideoRef}
+                    autoPlay
+                    playsInline
+                    muted
+                    className="max-h-[420px] w-auto object-contain"
+                  />
+                </div>
+              </div>
+            )}
+
             <div className="flex items-center justify-between border-b border-zinc-800 pb-3">
               <div>
                 <h2 className="text-sm font-semibold text-zinc-100">
@@ -714,7 +853,7 @@ export default function QrGenerator() {
                 <ArrowLeftRight className="w-7 h-7 text-zinc-500" />
                 <p className="text-xs font-semibold text-zinc-200">No transfers received yet</p>
                 <p className="text-[11px] text-zinc-400 max-w-sm">
-                  Scan the QR code on the left with your phone camera, then select photos, videos, documents, or links to drop them here instantly.
+                  Scan the QR code on the left with your phone camera, then cast your phone screen or select photos, videos, documents, or links to drop them here instantly.
                 </p>
               </div>
             ) : (
@@ -789,7 +928,6 @@ export default function QrGenerator() {
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
           {/* Left Column: Preset & Payload Form */}
           <div className="lg:col-span-7 bg-zinc-900 border border-zinc-800 rounded-xl p-5 space-y-4">
-            {/* Preset Selector Pills */}
             <div className="flex flex-wrap gap-1.5">
               {(
                 [
@@ -819,7 +957,6 @@ export default function QrGenerator() {
               })}
             </div>
 
-            {/* URL / Text Form */}
             {qrPreset === 'url' && (
               <div className="space-y-1.5">
                 <label className="text-xs font-semibold text-zinc-300">Website URL or Plain Text</label>
@@ -833,7 +970,6 @@ export default function QrGenerator() {
               </div>
             )}
 
-            {/* vCard 3.0 Form */}
             {qrPreset === 'vcard' && (
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
@@ -902,7 +1038,6 @@ export default function QrGenerator() {
               </div>
             )}
 
-            {/* Wi-Fi Form */}
             {qrPreset === 'wifi' && (
               <div className="space-y-3">
                 <div>
@@ -943,7 +1078,6 @@ export default function QrGenerator() {
               </div>
             )}
 
-            {/* Crypto Address Form */}
             {qrPreset === 'crypto' && (
               <div className="space-y-3">
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -965,9 +1099,7 @@ export default function QrGenerator() {
                     </select>
                   </div>
                   <div>
-                    <label className="text-[11px] font-medium text-zinc-400">
-                      Optional Amount
-                    </label>
+                    <label className="text-[11px] font-medium text-zinc-400">Optional Amount</label>
                     <input
                       type="text"
                       value={cryptoPay.amount}
@@ -989,7 +1121,6 @@ export default function QrGenerator() {
               </div>
             )}
 
-            {/* Style Controls */}
             <div className="pt-3 border-t border-zinc-800 grid grid-cols-3 gap-3">
               <div>
                 <label className="text-[11px] font-medium text-zinc-400 block mb-1">
