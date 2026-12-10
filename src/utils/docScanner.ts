@@ -260,3 +260,80 @@ export async function buildMultiPagePdf(pages: ScannedPage[]): Promise<Blob> {
   pushStr(`trailer\n<< /Size ${totalObjs} /Root 1 0 R >>\nstartxref\n${xrefPos}\n%%EOF`);
   return new Blob(chunks as BlobPart[], { type: 'application/pdf' });
 }
+
+export const AIRSYNC_PDF_STORAGE_KEY = 'airsync_pending_pdf';
+
+function bytesToBase64(bytes: Uint8Array): string {
+  let bin = '';
+  const step = 0x8000;
+  for (let i = 0; i < bytes.length; i += step) {
+    bin += String.fromCharCode(...bytes.subarray(i, i + step));
+  }
+  return btoa(bin);
+}
+
+/**
+ * Bundles scanned pages into a PDF and opens /tools/pdf-studio with the PDF
+ * pre-loaded 100% client-side (works across both same-origin web and Chrome Extension).
+ */
+export async function openScannedPdfInStudio(
+  pages: ScannedPage[],
+  hubOrigin: string
+): Promise<void> {
+  if (pages.length === 0) return;
+
+  const pdfBlob = await buildMultiPagePdf(pages);
+  const buffer = await pdfBlob.arrayBuffer();
+  const base64 = bytesToBase64(new Uint8Array(buffer));
+  const filename = `airsync-scan-${Date.now()}.pdf`;
+
+  const payload = {
+    type: 'AIRSYNC_PDF_IMPORT',
+    filename,
+    base64,
+    pageCount: pages.length,
+    createdAt: Date.now()
+  };
+
+  const targetUrl = `${hubOrigin.replace(/\/$/, '')}/tools/pdf-studio#airsync-import`;
+
+  // Same-origin web app handoff via localStorage
+  try {
+    if (typeof window !== 'undefined' && window.location.origin === new URL(targetUrl).origin) {
+      localStorage.setItem(AIRSYNC_PDF_STORAGE_KEY, JSON.stringify(payload));
+      window.location.href = targetUrl;
+      return;
+    }
+  } catch {
+    // Fall through to cross-origin window.postMessage handoff (Chrome Extension -> Web)
+  }
+
+  // Cross-origin Extension -> Web tab handoff via postMessage handshake
+  const studioWin = window.open(targetUrl, '_blank', 'noopener');
+  if (!studioWin) return;
+
+  let delivered = false;
+  const onAck = (event: MessageEvent) => {
+    if (event.data?.type === 'AIRSYNC_PDF_ACK') {
+      delivered = true;
+      window.removeEventListener('message', onAck);
+      clearInterval(retryTimer);
+    }
+  };
+  window.addEventListener('message', onAck);
+
+  let attempts = 0;
+  const retryTimer = setInterval(() => {
+    attempts++;
+    if (delivered || attempts > 25 || studioWin.closed) {
+      clearInterval(retryTimer);
+      window.removeEventListener('message', onAck);
+      return;
+    }
+    try {
+      studioWin.postMessage(payload, new URL(targetUrl).origin);
+    } catch {
+      // Tab still loading
+    }
+  }, 400);
+}

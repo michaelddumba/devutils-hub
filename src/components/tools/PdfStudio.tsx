@@ -239,6 +239,42 @@ export default function PdfStudio() {
     };
   }, [pdfBuffer, currentPage]);
 
+  useEffect(() => {
+  const importBase64Pdf = (base64: string, filename: string) => {
+    const bin = atob(base64);
+    const bytes = Uint8Array.from(bin, (c) => c.charCodeAt(0));
+    const file = new File([bytes], filename || 'airsync-scan.pdf', {
+      type: 'application/pdf'
+    });
+    void handleIncomingFile(file);
+  };
+
+  // 1. Check same-origin localStorage handoff (from QrGenerator.tsx)
+  try {
+    const raw = localStorage.getItem('airsync_pending_pdf');
+    if (raw) {
+      localStorage.removeItem('airsync_pending_pdf');
+      const parsed = JSON.parse(raw) as { base64?: string; filename?: string };
+      if (parsed.base64) {
+        importBase64Pdf(parsed.base64, parsed.filename || 'airsync-scan.pdf');
+      }
+    }
+  } catch {
+    // Ignore storage errors
+  }
+
+  // 2. Listen for cross-origin postMessage handoff (from Chrome Extension)
+  const onMessage = (event: MessageEvent) => {
+    if (event.data?.type === 'AIRSYNC_PDF_IMPORT' && event.data?.base64) {
+      importBase64Pdf(event.data.base64, event.data.filename || 'airsync-scan.pdf');
+      (event.source as Window | null)?.postMessage({ type: 'AIRSYNC_PDF_ACK' }, '*');
+    }
+  };
+
+  window.addEventListener('message', onMessage);
+  return () => window.removeEventListener('message', onMessage);
+}, []);
+
   const handleIncomingFile = async (uploadedFile: File) => {
     setError(null);
     setStatus(null);

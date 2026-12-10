@@ -32,6 +32,7 @@ import {
   processDocumentCanvas,
   warpPerspectiveQuad,
   buildMultiPagePdf,
+  openScannedPdfInStudio,
   type ScanFilterMode,
   type CornerPoint,
   type ScannedPage
@@ -698,6 +699,24 @@ export default function Popup() {
                       : `Download ${scannedPages.length}-Page PDF`}
                   </span>
                 </button>
+
+                <button
+                    type="button"
+                    disabled={isBuildingPdf}
+                    onClick={async () => {
+                      setIsBuildingPdf(true);
+                      try {
+                        await openScannedPdfInStudio(scannedPages, HUB_ORIGIN);
+                      } finally {
+                        setIsBuildingPdf(false);
+                      }
+                    }}
+                    className="py-2 px-2.5 bg-[#F48120] hover:bg-[#DC6E12] disabled:opacity-60 text-white text-[11px] font-semibold rounded-lg flex items-center justify-center gap-1 cursor-pointer"
+                    title="Open scanned document in DevUtils PDF Studio to sign, annotate, or compress"
+                  >
+                    <ExternalLink className="w-3.5 h-3.5" />
+                    <span>Edit in PDF Studio</span>
+                  </button>
               </div>
             )}
 

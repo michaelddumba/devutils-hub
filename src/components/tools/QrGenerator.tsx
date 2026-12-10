@@ -34,6 +34,7 @@ import {
   PcAirSyncReceiver,
   MobileAirSyncSender,
   formatFileSize,
+  openScannedPdfInStudio,
   type ReceivedMediaItem,
   type IncomingProgress,
   type P2PConnectionState,
@@ -1030,6 +1031,23 @@ export default function QrGenerator() {
                       ? 'Building Multi-Page PDF...'
                       : `Download ${scannedPages.length}-Page PDF`}
                   </span>
+                </button>
+
+                <button
+                  type="button"
+                  disabled={isBuildingPdf}
+                  onClick={async () => {
+                    setIsBuildingPdf(true);
+                    try {
+                      await openScannedPdfInStudio(scannedPages, window.location.origin);
+                    } finally {
+                      setIsBuildingPdf(false);
+                    }
+                  }}
+                  className="py-2.5 px-4 bg-[#F48120] hover:bg-[#DC6E12] disabled:opacity-60 text-white text-xs font-semibold rounded-lg flex items-center justify-center gap-1.5 cursor-pointer"
+                >
+                  <Sparkles className="w-4 h-4" />
+                  <span>Edit in PDF Studio →</span>
                 </button>
               </div>
             )}
