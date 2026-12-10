@@ -1,0 +1,30 @@
+{
+  "manifest_version": 3,
+  "name": "AirSync QR & Instant Drop",
+  "short_name": "AirSync",
+  "version": "1.0.0",
+  "description": "Instant QR code for the active tab plus E2E encrypted phone-to-PC file, photo, and link transfers.",
+  "permissions": [
+    "activeTab",
+    "contextMenus",
+    "sidePanel"
+  ],
+  "host_permissions": [
+    "https://*.workers.dev/*",
+    "https://*.pages.dev/*"
+  ],
+  "action": {
+    "default_title": "AirSync QR & Drop",
+    "default_popup": "popup.html"
+  },
+  "side_panel": {
+    "default_path": "popup.html"
+  },
+  "background": {
+    "service_worker": "background.js",
+    "type": "module"
+  },
+  "content_security_policy": {
+    "extension_pages": "script-src 'self'; object-src 'none'; connect-src 'self' https://*.workers.dev https://*.pages.dev;"
+  }
+}

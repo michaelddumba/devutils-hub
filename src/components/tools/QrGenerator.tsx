@@ -20,10 +20,13 @@ import {
   ScanLine,
   FileText,
   Image as ImageIcon,
-  Cast,
   StopCircle,
   PictureInPicture2,
-  Camera
+  Camera,
+  SwitchCamera,
+  Crop,
+  Trash2,
+  Sparkles
 } from 'lucide-react';
 import {
   parseAirSyncPayload,
@@ -36,8 +39,23 @@ import {
   type P2PConnectionState,
   type SyncTransportMode
 } from '@/utils/webrtcSync';
+import {
+  processDocumentCanvas,
+  warpPerspectiveQuad,
+  buildMultiPagePdf,
+  type ScanFilterMode,
+  type CornerPoint,
+  type ScannedPage
+} from '@/utils/docScanner';
 
 type QrPreset = 'url' | 'vcard' | 'wifi' | 'crypto';
+
+const DEFAULT_CORNERS: [CornerPoint, CornerPoint, CornerPoint, CornerPoint] = [
+  { x: 0.08, y: 0.08 },
+  { x: 0.92, y: 0.08 },
+  { x: 0.92, y: 0.92 },
+  { x: 0.08, y: 0.92 }
+];
 
 export default function QrGenerator() {
   const [activeTab, setActiveTab] = useState<'airsync' | 'qr-studio'>('airsync');
@@ -58,6 +76,15 @@ export default function QrGenerator() {
   const [pcRemoteStream, setPcRemoteStream] = useState<MediaStream | null>(null);
   const [copiedPairing, setCopiedPairing] = useState<boolean>(false);
 
+  // PC Document Scanner State
+  const [scanFilter, setScanFilter] = useState<ScanFilterMode>('crisp-doc');
+  const [cropEnabled, setCropEnabled] = useState<boolean>(false);
+  const [corners, setCorners] =
+    useState<[CornerPoint, CornerPoint, CornerPoint, CornerPoint]>(DEFAULT_CORNERS);
+  const [draggingIdx, setDraggingIdx] = useState<number | null>(null);
+  const [scannedPages, setScannedPages] = useState<ScannedPage[]>([]);
+  const [isBuildingPdf, setIsBuildingPdf] = useState<boolean>(false);
+
   // Mobile Sender & Receiver State
   const [mobileStatus, setMobileStatus] = useState<P2PConnectionState>('initializing');
   const [mobileError, setMobileError] = useState<string>('');
@@ -69,12 +96,14 @@ export default function QrGenerator() {
   const [mobileIncomingProgress, setMobileIncomingProgress] = useState<IncomingProgress | null>(null);
   const [mobileReceivedItems, setMobileReceivedItems] = useState<ReceivedMediaItem[]>([]);
   const [isMobileCasting, setIsMobileCasting] = useState<boolean>(false);
+  const [cameraFacing, setCameraFacing] = useState<'environment' | 'user'>('environment');
   const [manualPairingInput, setManualPairingInput] = useState<string>('');
 
   const pcReceiverRef = useRef<PcAirSyncReceiver | null>(null);
   const mobileSenderRef = useRef<MobileAirSyncSender | null>(null);
   const mobileFileInputRef = useRef<HTMLInputElement>(null);
   const pcVideoRef = useRef<HTMLVideoElement>(null);
+  const pcViewfinderRef = useRef<HTMLDivElement>(null);
 
   // Custom QR Studio State
   const [qrPreset, setQrPreset] = useState<QrPreset>('url');
@@ -106,12 +135,38 @@ export default function QrGenerator() {
   const [studioSvgString, setStudioSvgString] = useState<string>('');
   const [copiedSvg, setCopiedSvg] = useState<boolean>(false);
 
-  // Attach incoming live screen stream to <video>
+  // Attach incoming live camera/screen stream to <video>
   useEffect(() => {
     if (pcVideoRef.current) {
       pcVideoRef.current.srcObject = pcRemoteStream;
     }
   }, [pcRemoteStream]);
+
+  // Drag handler for 4-corner perspective crop handles
+  useEffect(() => {
+    if (draggingIdx === null) return;
+
+    const handleMove = (e: PointerEvent) => {
+      const box = pcViewfinderRef.current?.getBoundingClientRect();
+      if (!box) return;
+      const nx = Math.min(0.98, Math.max(0.02, (e.clientX - box.left) / box.width));
+      const ny = Math.min(0.98, Math.max(0.02, (e.clientY - box.top) / box.height));
+      setCorners((prev) => {
+        const next = [...prev] as [CornerPoint, CornerPoint, CornerPoint, CornerPoint];
+        next[draggingIdx] = { x: nx, y: ny };
+        return next;
+      });
+    };
+
+    const handleUp = () => setDraggingIdx(null);
+
+    window.addEventListener('pointermove', handleMove);
+    window.addEventListener('pointerup', handleUp);
+    return () => {
+      window.removeEventListener('pointermove', handleMove);
+      window.removeEventListener('pointerup', handleUp);
+    };
+  }, [draggingIdx]);
 
   // Check URL hash on load & hashchange for mobile pairing mode
   useEffect(() => {
@@ -195,47 +250,80 @@ export default function QrGenerator() {
     };
   }, [pairedTarget]);
 
-  // Mobile: Toggle Live Phone-to-PC Screen Cast
-  const toggleMobileScreenCast = async () => {
+  // Mobile: Toggle Wireless Document Camera Stream
+  const toggleMobileDocCam = async (targetFacing: 'environment' | 'user' = cameraFacing) => {
     if (!mobileSenderRef.current) return;
     setMobileError('');
     try {
       if (isMobileCasting) {
         mobileSenderRef.current.stopScreenCast();
       } else {
-        await mobileSenderRef.current.startScreenCast();
+        await mobileSenderRef.current.startScreenCast(targetFacing);
       }
     } catch (err: unknown) {
-      setMobileError(err instanceof Error ? err.message : 'Unable to start screen cast');
+      setMobileError(err instanceof Error ? err.message : 'Unable to start document camera');
     }
   };
 
-  // PC: Capture PNG Snapshot from Live Cast Stream
-  const capturePcCastSnapshot = () => {
+  // Mobile: Flip Front / Rear Camera on the fly
+  const handleFlipCamera = async () => {
+    const nextFacing = cameraFacing === 'environment' ? 'user' : 'environment';
+    setCameraFacing(nextFacing);
+    if (isMobileCasting && mobileSenderRef.current) {
+      setMobileError('');
+      try {
+        await mobileSenderRef.current.startScreenCast(nextFacing);
+      } catch (err: unknown) {
+        setMobileError(err instanceof Error ? err.message : 'Unable to switch camera');
+      }
+    }
+  };
+
+  // PC: Snap & Enhance Document Page from Live Camera Feed
+  const handleSnapDocumentPage = () => {
     const video = pcVideoRef.current;
     if (!video || !video.videoWidth) return;
-    const canvas = document.createElement('canvas');
-    canvas.width = video.videoWidth;
-    canvas.height = video.videoHeight;
-    const ctx = canvas.getContext('2d');
-    if (!ctx) return;
-    ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
-    canvas.toBlob((blob) => {
-      if (!blob) return;
-      const blobUrl = URL.createObjectURL(blob);
-      setPcItems((prev) => [
-        {
-          id: Math.random().toString(36).slice(2, 9),
-          kind: 'file',
-          name: `phone-cast-${Date.now()}.png`,
-          mime: 'image/png',
-          size: blob.size,
-          blobUrl,
-          timestamp: new Date().toLocaleTimeString()
-        },
-        ...prev
-      ]);
-    }, 'image/png');
+
+    let baseCanvas: HTMLCanvasElement;
+    if (cropEnabled) {
+      baseCanvas = warpPerspectiveQuad(video, corners);
+    } else {
+      baseCanvas = document.createElement('canvas');
+      baseCanvas.width = video.videoWidth;
+      baseCanvas.height = video.videoHeight;
+      baseCanvas.getContext('2d')?.drawImage(video, 0, 0, baseCanvas.width, baseCanvas.height);
+    }
+
+    const enhanced = processDocumentCanvas(baseCanvas, scanFilter);
+    const dataUrl = enhanced.toDataURL('image/png');
+
+    setScannedPages((prev) => [
+      ...prev,
+      {
+        id: Math.random().toString(36).slice(2, 9),
+        dataUrl,
+        width: enhanced.width,
+        height: enhanced.height,
+        timestamp: new Date().toLocaleTimeString()
+      }
+    ]);
+  };
+
+  // PC: Export all snapped pages into a single multi-page PDF
+  const handleDownloadScannedPdf = async () => {
+    if (scannedPages.length === 0) return;
+    setIsBuildingPdf(true);
+    try {
+      const pdfBlob = await buildMultiPagePdf(scannedPages);
+      const url = URL.createObjectURL(pdfBlob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `airsync-scan-${Date.now()}.pdf`;
+      a.click();
+      URL.revokeObjectURL(url);
+    } finally {
+      setIsBuildingPdf(false);
+    }
   };
 
   // Mobile: Send Text/Link to PC
@@ -371,7 +459,7 @@ export default function QrGenerator() {
             }`}
           >
             <ArrowLeftRight className="w-3.5 h-3.5" />
-            <span>AirSync Phone ↔ PC Drop</span>
+            <span>AirSync Doc Cam &amp; Drop</span>
           </button>
 
           <button
@@ -453,40 +541,53 @@ export default function QrGenerator() {
             </div>
           )}
 
-          {/* Live Phone Screen Cast Card */}
-          <div className="bg-zinc-950 border border-zinc-800 rounded-xl p-4 flex items-center justify-between gap-3">
+          {/* Wireless Document Scanner & Camera Feed Card */}
+          <div className="bg-zinc-950 border border-zinc-800 rounded-xl p-4 flex flex-wrap items-center justify-between gap-3">
             <div>
               <h2 className="text-xs font-semibold text-zinc-100 flex items-center gap-1.5">
-                <Cast className="w-3.5 h-3.5 text-[#F48120]" />
-                <span>Live Phone Screen Cast</span>
+                <Camera className="w-3.5 h-3.5 text-[#F48120]" />
+                <span>Wireless Document Scanner Cam</span>
               </h2>
               <p className="text-[11px] text-zinc-400">
-                Mirror your phone screen to PC at 30–60 FPS over LAN WebRTC.
+                Stream your {cameraFacing === 'environment' ? 'rear' : 'front'} camera to PC to scan receipts &amp; pages into PDF.
               </p>
             </div>
 
-            <button
-              type="button"
-              disabled={mobileTransportMode !== 'p2p'}
-              onClick={toggleMobileScreenCast}
-              className={`px-3.5 py-2 rounded-lg text-xs font-semibold flex items-center gap-1.5 shrink-0 transition-colors cursor-pointer disabled:opacity-50 ${
-                isMobileCasting
-                  ? 'bg-red-600 hover:bg-red-500 text-white'
-                  : 'bg-[#F48120] hover:bg-[#DC6E12] text-white'
-              }`}
-            >
-              {isMobileCasting ? (
-                <>
-                  <StopCircle className="w-3.5 h-3.5" />
-                  <span>Stop Cast</span>
-                </>
-              ) : (
-                <>
-                  <Cast className="w-3.5 h-3.5" />
-                  <span>Cast Screen</span>
-                </>
-              )}
-            </button>
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                disabled={mobileTransportMode !== 'p2p'}
+                onClick={handleFlipCamera}
+                className="px-2.5 py-2 bg-zinc-900 hover:bg-zinc-800 border border-zinc-700 rounded-lg text-xs font-medium text-zinc-200 flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                title="Switch between Rear and Front Camera"
+              >
+                <SwitchCamera className="w-3.5 h-3.5 text-[#2C93E3]" />
+                <span>{cameraFacing === 'environment' ? 'Rear' : 'Front'}</span>
+              </button>
+
+              <button
+                type="button"
+                disabled={mobileTransportMode !== 'p2p'}
+                onClick={() => toggleMobileDocCam()}
+                className={`px-3.5 py-2 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-50 ${
+                  isMobileCasting
+                    ? 'bg-red-600 hover:bg-red-500 text-white'
+                    : 'bg-[#F48120] hover:bg-[#DC6E12] text-white'
+                }`}
+              >
+                {isMobileCasting ? (
+                  <>
+                    <StopCircle className="w-3.5 h-3.5" />
+                    <span>Stop Cam</span>
+                  </>
+                ) : (
+                  <>
+                    <Camera className="w-3.5 h-3.5" />
+                    <span>Start Doc Cam</span>
+                  </>
+                )}
+              </button>
+            </div>
           </div>
 
           {/* Phone -> PC File & Photo Dropzone */}
@@ -648,7 +749,7 @@ export default function QrGenerator() {
         </div>
       )}
 
-      {/* PC HOST VIEW (QR Code + Live Screen Cast + Incoming Media Feed) */}
+      {/* PC HOST VIEW (QR Code + Live Document Scanner + Incoming Media Feed) */}
       {activeTab === 'airsync' && !pairedTarget && (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
           {/* Left Column: Pairing QR Code */}
@@ -754,25 +855,29 @@ export default function QrGenerator() {
             </form>
           </div>
 
-          {/* Right Column: Live Screen Cast + Received Files, Media & Text Feed */}
+          {/* Right Column: Live Document Scanner + Multi-Page PDF + Incoming Media Feed */}
           <div className="lg:col-span-7 bg-zinc-900 border border-zinc-800 rounded-xl p-5 flex flex-col space-y-4">
-            {/* Live Phone Screen Mirroring Player */}
+            {/* Live Document Scanner Viewfinder */}
             {pcRemoteStream && (
-              <div className="bg-zinc-950 border border-[#2C93E3] rounded-xl p-3.5 space-y-2.5">
+              <div className="bg-zinc-950 border border-[#2C93E3] rounded-xl p-4 space-y-3">
                 <div className="flex items-center justify-between">
                   <span className="text-xs font-semibold text-[#2C93E3] flex items-center gap-1.5">
-                    <span className="w-2 h-2 rounded-full bg-red-500 animate-pulse" />
-                    Live Phone Screen Mirror
+                    <Sparkles className="w-3.5 h-3.5 text-[#F48120]" />
+                    <span>Live Document Scanner Viewfinder</span>
                   </span>
                   <div className="flex items-center gap-1.5">
                     <button
                       type="button"
-                      onClick={capturePcCastSnapshot}
-                      className="px-2.5 py-1 bg-zinc-900 hover:bg-zinc-800 border border-zinc-700 rounded-md text-[11px] font-medium text-zinc-200 flex items-center gap-1 cursor-pointer"
-                      title="Save full-resolution PNG snapshot"
+                      onClick={() => setCropEnabled((v) => !v)}
+                      className={`px-2.5 py-1 rounded-md text-[11px] font-semibold flex items-center gap-1 cursor-pointer ${
+                        cropEnabled
+                          ? 'bg-[#F48120] text-white'
+                          : 'bg-zinc-900 hover:bg-zinc-800 border border-zinc-700 text-zinc-200'
+                      }`}
+                      title="Toggle 4-Corner Perspective Deskew"
                     >
-                      <Camera className="w-3 h-3 text-[#F48120]" />
-                      <span>Snapshot</span>
+                      <Crop className="w-3 h-3" />
+                      <span>4-Corner Deskew</span>
                     </button>
                     <button
                       type="button"
@@ -786,15 +891,146 @@ export default function QrGenerator() {
                   </div>
                 </div>
 
-                <div className="bg-black rounded-lg overflow-hidden flex items-center justify-center max-h-[420px]">
+                <div
+                  ref={pcViewfinderRef}
+                  className="relative bg-black rounded-lg overflow-hidden flex items-center justify-center max-h-[420px] select-none touch-none"
+                >
                   <video
                     ref={pcVideoRef}
                     autoPlay
                     playsInline
                     muted
-                    className="max-h-[420px] w-auto object-contain"
+                    className={`max-h-[420px] w-full object-contain ${
+                      scanFilter === 'bw-receipt'
+                        ? 'grayscale contrast-200 brightness-110'
+                        : scanFilter === 'crisp-doc'
+                        ? 'contrast-150 brightness-110'
+                        : ''
+                    }`}
                   />
+
+                  {cropEnabled && (
+                    <svg
+                      viewBox="0 0 100 100"
+                      preserveAspectRatio="none"
+                      className="absolute inset-0 w-full h-full pointer-events-none"
+                    >
+                      <polygon
+                        points={corners.map((c) => `${c.x * 100},${c.y * 100}`).join(' ')}
+                        fill="rgba(44, 147, 227, 0.16)"
+                        stroke="#2C93E3"
+                        strokeWidth="0.6"
+                      />
+                    </svg>
+                  )}
+
+                  {cropEnabled &&
+                    corners.map((c, idx) => (
+                      <button
+                        key={idx}
+                        type="button"
+                        onPointerDown={(e) => {
+                          e.stopPropagation();
+                          setDraggingIdx(idx);
+                        }}
+                        style={{ left: `${c.x * 100}%`, top: `${c.y * 100}%` }}
+                        className="absolute -translate-x-1/2 -translate-y-1/2 w-4 h-4 rounded-full bg-[#F48120] border-2 border-white shadow cursor-grab active:cursor-grabbing"
+                        title="Drag corner to deskew document"
+                      />
+                    ))}
                 </div>
+
+                {/* Scan Filter Pills */}
+                <div className="flex items-center gap-1.5">
+                  {(
+                    [
+                      { id: 'crisp-doc', label: 'Crisp Doc (Shadow Removal)' },
+                      { id: 'bw-receipt', label: 'B&W Receipt' },
+                      { id: 'color', label: 'Original Color' }
+                    ] as const
+                  ).map((f) => (
+                    <button
+                      key={f.id}
+                      type="button"
+                      onClick={() => setScanFilter(f.id)}
+                      className={`flex-1 py-1.5 rounded-lg text-[11px] font-semibold cursor-pointer ${
+                        scanFilter === f.id
+                          ? 'bg-[#2C93E3] text-white'
+                          : 'bg-zinc-900 text-zinc-300 border border-zinc-800 hover:border-[#2C93E3]/50'
+                      }`}
+                    >
+                      {f.label}
+                    </button>
+                  ))}
+                </div>
+
+                <button
+                  type="button"
+                  onClick={handleSnapDocumentPage}
+                  className="w-full py-2.5 bg-[#F48120] hover:bg-[#DC6E12] text-white text-xs font-semibold rounded-lg flex items-center justify-center gap-1.5 cursor-pointer shadow-xs"
+                >
+                  <Camera className="w-4 h-4" />
+                  <span>Snap &amp; Enhance Page ({scannedPages.length} snapped)</span>
+                </button>
+              </div>
+            )}
+
+            {/* Scanned Pages Tray & Multi-Page PDF Export */}
+            {scannedPages.length > 0 && (
+              <div className="bg-zinc-950 border border-[#2C93E3]/50 rounded-xl p-4 space-y-3">
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-semibold text-zinc-100">
+                    Scanned Pages ({scannedPages.length})
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setScannedPages([])}
+                    className="text-[11px] text-zinc-400 hover:text-red-400 flex items-center gap-1 cursor-pointer"
+                  >
+                    <Trash2 className="w-3 h-3" />
+                    <span>Clear Pages</span>
+                  </button>
+                </div>
+
+                <div className="flex gap-2.5 overflow-x-auto pb-1">
+                  {scannedPages.map((pg, i) => (
+                    <div
+                      key={pg.id}
+                      className="relative shrink-0 w-20 h-24 rounded-lg border border-zinc-700 bg-white overflow-hidden group"
+                    >
+                      <img
+                        src={pg.dataUrl}
+                        alt={`Page ${i + 1}`}
+                        className="w-full h-full object-cover"
+                      />
+                      <span className="absolute bottom-1 left-1 px-1.5 py-0.5 rounded bg-black/75 text-[10px] text-white font-mono">
+                        P{i + 1}
+                      </span>
+                      <a
+                        href={pg.dataUrl}
+                        download={`scan-page-${i + 1}.png`}
+                        className="absolute top-1 right-1 p-1 rounded bg-[#2C93E3] text-white opacity-0 group-hover:opacity-100 transition-opacity"
+                        title="Save Individual PNG"
+                      >
+                        <Download className="w-3 h-3" />
+                      </a>
+                    </div>
+                  ))}
+                </div>
+
+                <button
+                  type="button"
+                  disabled={isBuildingPdf}
+                  onClick={handleDownloadScannedPdf}
+                  className="w-full py-2.5 px-4 bg-emerald-600 hover:bg-emerald-500 disabled:opacity-60 text-white text-xs font-semibold rounded-lg flex items-center justify-center gap-1.5 cursor-pointer"
+                >
+                  <FileText className="w-4 h-4" />
+                  <span>
+                    {isBuildingPdf
+                      ? 'Building Multi-Page PDF...'
+                      : `Download ${scannedPages.length}-Page PDF`}
+                  </span>
+                </button>
               </div>
             )}
 
@@ -849,11 +1085,11 @@ export default function QrGenerator() {
 
             {/* Received Items */}
             {pcItems.length === 0 ? (
-              <div className="flex-1 min-h-[260px] bg-zinc-950 border border-dashed border-zinc-800 rounded-xl p-6 flex flex-col items-center justify-center text-center space-y-2">
+              <div className="flex-1 min-h-[240px] bg-zinc-950 border border-dashed border-zinc-800 rounded-xl p-6 flex flex-col items-center justify-center text-center space-y-2">
                 <ArrowLeftRight className="w-7 h-7 text-zinc-500" />
                 <p className="text-xs font-semibold text-zinc-200">No transfers received yet</p>
                 <p className="text-[11px] text-zinc-400 max-w-sm">
-                  Scan the QR code on the left with your phone camera, then cast your phone screen or select photos, videos, documents, or links to drop them here instantly.
+                  Scan the QR code on the left with your phone camera, then start the Document Cam or select photos, videos, documents, or links to drop them here instantly.
                 </p>
               </div>
             ) : (
