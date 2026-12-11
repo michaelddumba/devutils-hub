@@ -295,9 +295,10 @@ export async function openScannedPdfInStudio(
     createdAt: Date.now()
   };
 
-  const targetUrl = `${hubOrigin.replace(/\/$/, '')}/tools/pdf-studio#airsync-import`;
+  // Trailing slash prevents Astro/Cloudflare 308 redirect from dropping the hash or delaying load
+  const targetUrl = `${hubOrigin.replace(/\/$/, '')}/tools/pdf-studio/#airsync-import`;
 
-  // Same-origin web app handoff via localStorage
+  // 1. Same-origin web app handoff via localStorage
   try {
     if (typeof window !== 'undefined' && window.location.origin === new URL(targetUrl).origin) {
       localStorage.setItem(AIRSYNC_PDF_STORAGE_KEY, JSON.stringify(payload));
@@ -305,11 +306,11 @@ export async function openScannedPdfInStudio(
       return;
     }
   } catch {
-    // Fall through to cross-origin window.postMessage handoff (Chrome Extension -> Web)
+    // Fall through to cross-origin handoff
   }
 
-  // Cross-origin Extension -> Web tab handoff via postMessage handshake
-  const studioWin = window.open(targetUrl, '_blank', 'noopener');
+  // 2. Cross-origin Extension -> Web tab handoff (DO NOT pass 'noopener', otherwise event.source is null)
+  const studioWin = window.open(targetUrl, '_blank');
   if (!studioWin) return;
 
   let delivered = false;
@@ -325,7 +326,7 @@ export async function openScannedPdfInStudio(
   let attempts = 0;
   const retryTimer = setInterval(() => {
     attempts++;
-    if (delivered || attempts > 25 || studioWin.closed) {
+    if (delivered || attempts > 30 || studioWin.closed) {
       clearInterval(retryTimer);
       window.removeEventListener('message', onAck);
       return;
@@ -335,5 +336,5 @@ export async function openScannedPdfInStudio(
     } catch {
       // Tab still loading
     }
-  }, 400);
+  }, 350);
 }

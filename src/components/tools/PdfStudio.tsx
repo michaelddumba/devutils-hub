@@ -239,8 +239,13 @@ export default function PdfStudio() {
     };
   }, [pdfBuffer, currentPage]);
 
-  useEffect(() => {
+const hasImportedAirSyncRef = useRef(false);
+
+useEffect(() => {
   const importBase64Pdf = (base64: string, filename: string) => {
+    if (hasImportedAirSyncRef.current) return;
+    hasImportedAirSyncRef.current = true;
+
     const bin = atob(base64);
     const bytes = Uint8Array.from(bin, (c) => c.charCodeAt(0));
     const file = new File([bytes], filename || 'airsync-scan.pdf', {
@@ -249,7 +254,7 @@ export default function PdfStudio() {
     void handleIncomingFile(file);
   };
 
-  // 1. Check same-origin localStorage handoff (from QrGenerator.tsx)
+  // 1. Same-origin localStorage handoff (from QrGenerator.tsx)
   try {
     const raw = localStorage.getItem('airsync_pending_pdf');
     if (raw) {
@@ -263,11 +268,13 @@ export default function PdfStudio() {
     // Ignore storage errors
   }
 
-  // 2. Listen for cross-origin postMessage handoff (from Chrome Extension)
+  // 2. Cross-origin postMessage handoff (from Chrome Extension)
   const onMessage = (event: MessageEvent) => {
     if (event.data?.type === 'AIRSYNC_PDF_IMPORT' && event.data?.base64) {
       importBase64Pdf(event.data.base64, event.data.filename || 'airsync-scan.pdf');
-      (event.source as Window | null)?.postMessage({ type: 'AIRSYNC_PDF_ACK' }, '*');
+      if (event.source && typeof (event.source as Window).postMessage === 'function') {
+        (event.source as Window).postMessage({ type: 'AIRSYNC_PDF_ACK' }, event.origin || '*');
+      }
     }
   };
 
