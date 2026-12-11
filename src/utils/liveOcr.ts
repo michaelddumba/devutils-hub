@@ -1,3 +1,4 @@
+import { createWorker, type Worker } from 'tesseract.js';
 import { processDocumentCanvas, type CornerPoint, warpPerspectiveQuad } from './docScanner';
 
 export interface OcrExtractionResult {
@@ -14,25 +15,29 @@ declare global {
   }
 }
 
-let tesseractWorkerPromise: Promise<any> | null = null;
+let tesseractWorkerPromise: Promise<Worker> | null = null;
 
-async function getTesseractWorker() {
+function resolveLocalAssetPath(subpath: string): string {
+  if (typeof chrome !== 'undefined' && chrome.runtime && typeof chrome.runtime.getURL === 'function') {
+    return chrome.runtime.getURL(`tesseract/${subpath}`);
+  }
+  return `/tesseract/${subpath}`;
+}
+
+async function getTesseractWorker(): Promise<Worker> {
   if (!tesseractWorkerPromise) {
-    tesseractWorkerPromise = (async () => {
-      const Tesseract = await import(
-        /* @vite-ignore */ 'https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.esm.min.js'
-      );
-      const createWorker = Tesseract.createWorker || Tesseract.default?.createWorker;
-      const worker = await createWorker('eng');
-      return worker;
-    })();
+    tesseractWorkerPromise = createWorker('eng', 1, {
+      workerPath: resolveLocalAssetPath('worker.min.js'),
+      corePath: resolveLocalAssetPath(''),
+      workerBlobURL: false
+    });
   }
   return tesseractWorkerPromise;
 }
 
 /**
  * Captures the current video frame (with optional 4-corner crop), enhances contrast
- * for crisp character edges, and extracts text 100% client-side.
+ * for crisp character edges, and extracts text 100% client-side using local WASM.
  */
 export async function extractTextFromVideoFrame(
   video: HTMLVideoElement,
@@ -54,7 +59,7 @@ export async function extractTextFromVideoFrame(
 
   const enhancedCanvas = processDocumentCanvas(rawCanvas, 'crisp-doc');
 
-  // Tier 1: Hardware-accelerated Chrome/Edge TextDetector API (instant, zero download)
+  // Tier 1: Hardware-accelerated Chrome/Edge TextDetector API (instant)
   if (typeof window !== 'undefined' && typeof window.TextDetector === 'function') {
     try {
       const detector = new window.TextDetector();
@@ -68,11 +73,11 @@ export async function extractTextFromVideoFrame(
         return { text: combined, engine: 'native-text-detector' };
       }
     } catch {
-      // Fall through to Tesseract WASM if TextDetector flag is disabled
+      // Fall through to local Tesseract WASM
     }
   }
 
-  // Tier 2: Universal Tesseract.js WASM fallback
+  // Tier 2: Local Tesseract.js WASM worker
   const worker = await getTesseractWorker();
   const { data } = await worker.recognize(enhancedCanvas);
   const cleanedText = (data?.text || '').trim();
