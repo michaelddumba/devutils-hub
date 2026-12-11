@@ -26,7 +26,8 @@ import {
   SwitchCamera,
   Crop,
   Trash2,
-  Sparkles
+  Sparkles,
+  ScanText
 } from 'lucide-react';
 import {
   parseAirSyncPayload,
@@ -34,7 +35,6 @@ import {
   PcAirSyncReceiver,
   MobileAirSyncSender,
   formatFileSize,
-  openScannedPdfInStudio,
   type ReceivedMediaItem,
   type IncomingProgress,
   type P2PConnectionState,
@@ -44,10 +44,12 @@ import {
   processDocumentCanvas,
   warpPerspectiveQuad,
   buildMultiPagePdf,
+  openScannedPdfInStudio,
   type ScanFilterMode,
   type CornerPoint,
   type ScannedPage
 } from '@/utils/docScanner';
+import { extractTextFromVideoFrame } from '@/utils/liveOcr';
 
 type QrPreset = 'url' | 'vcard' | 'wifi' | 'crypto';
 
@@ -85,6 +87,12 @@ export default function QrGenerator() {
   const [draggingIdx, setDraggingIdx] = useState<number | null>(null);
   const [scannedPages, setScannedPages] = useState<ScannedPage[]>([]);
   const [isBuildingPdf, setIsBuildingPdf] = useState<boolean>(false);
+
+  // PC Live OCR to Clipboard State
+  const [isRunningOcr, setIsRunningOcr] = useState<boolean>(false);
+  const [ocrText, setOcrText] = useState<string>('');
+  const [ocrCopiedToast, setOcrCopiedToast] = useState<boolean>(false);
+  const [ocrError, setOcrError] = useState<string>('');
 
   // Mobile Sender & Receiver State
   const [mobileStatus, setMobileStatus] = useState<P2PConnectionState>('initializing');
@@ -188,6 +196,7 @@ export default function QrGenerator() {
     pcReceiverRef.current?.cleanup();
     setPcDetail('');
     setPcRemoteStream(null);
+    setOcrError('');
     const { sessionId, keyB64, cryptoKey } = await generateSyncCredentials();
     const origin = window.location.origin;
     const pairingUri = `${origin}/tools/qr-vcard-generator#sync=${sessionId}.${keyB64}`;
@@ -308,6 +317,27 @@ export default function QrGenerator() {
         timestamp: new Date().toLocaleTimeString()
       }
     ]);
+  };
+
+  // PC: Extract Text via OCR & Copy Straight to Clipboard
+  const handleGrabOcrText = async () => {
+    if (!pcVideoRef.current) return;
+    setIsRunningOcr(true);
+    setOcrError('');
+    try {
+      const result = await extractTextFromVideoFrame(
+        pcVideoRef.current,
+        cropEnabled ? corners : undefined
+      );
+      setOcrText(result.text);
+      await navigator.clipboard.writeText(result.text);
+      setOcrCopiedToast(true);
+      setTimeout(() => setOcrCopiedToast(false), 2500);
+    } catch (err: unknown) {
+      setOcrError(err instanceof Error ? err.message : 'OCR failed');
+    } finally {
+      setIsRunningOcr(false);
+    }
   };
 
   // PC: Export all snapped pages into a single multi-page PDF
@@ -547,10 +577,10 @@ export default function QrGenerator() {
             <div>
               <h2 className="text-xs font-semibold text-zinc-100 flex items-center gap-1.5">
                 <Camera className="w-3.5 h-3.5 text-[#F48120]" />
-                <span>Wireless Document Scanner Cam</span>
+                <span>Wireless Document Scanner &amp; OCR Cam</span>
               </h2>
               <p className="text-[11px] text-zinc-400">
-                Stream your {cameraFacing === 'environment' ? 'rear' : 'front'} camera to PC to scan receipts &amp; pages into PDF.
+                Stream your {cameraFacing === 'environment' ? 'rear' : 'front'} camera to PC to scan pages or grab OCR text to clipboard.
               </p>
             </div>
 
@@ -750,7 +780,7 @@ export default function QrGenerator() {
         </div>
       )}
 
-      {/* PC HOST VIEW (QR Code + Live Document Scanner + Incoming Media Feed) */}
+      {/* PC HOST VIEW (QR Code + Live Document Scanner + Live OCR + Incoming Media Feed) */}
       {activeTab === 'airsync' && !pairedTarget && (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
           {/* Left Column: Pairing QR Code */}
@@ -856,15 +886,15 @@ export default function QrGenerator() {
             </form>
           </div>
 
-          {/* Right Column: Live Document Scanner + Multi-Page PDF + Incoming Media Feed */}
+          {/* Right Column: Live Document Scanner + Live OCR + Multi-Page PDF + Incoming Media Feed */}
           <div className="lg:col-span-7 bg-zinc-900 border border-zinc-800 rounded-xl p-5 flex flex-col space-y-4">
-            {/* Live Document Scanner Viewfinder */}
+            {/* Live Document Scanner & OCR Viewfinder */}
             {pcRemoteStream && (
               <div className="bg-zinc-950 border border-[#2C93E3] rounded-xl p-4 space-y-3">
                 <div className="flex items-center justify-between">
                   <span className="text-xs font-semibold text-[#2C93E3] flex items-center gap-1.5">
                     <Sparkles className="w-3.5 h-3.5 text-[#F48120]" />
-                    <span>Live Document Scanner Viewfinder</span>
+                    <span>Live Document Scanner &amp; OCR Viewfinder</span>
                   </span>
                   <div className="flex items-center gap-1.5">
                     <button
@@ -965,14 +995,74 @@ export default function QrGenerator() {
                   ))}
                 </div>
 
-                <button
-                  type="button"
-                  onClick={handleSnapDocumentPage}
-                  className="w-full py-2.5 bg-[#F48120] hover:bg-[#DC6E12] text-white text-xs font-semibold rounded-lg flex items-center justify-center gap-1.5 cursor-pointer shadow-xs"
-                >
-                  <Camera className="w-4 h-4" />
-                  <span>Snap &amp; Enhance Page ({scannedPages.length} snapped)</span>
-                </button>
+                {/* Snap Page + Grab Text (OCR) Action Row */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={handleSnapDocumentPage}
+                    className="py-2.5 bg-[#F48120] hover:bg-[#DC6E12] text-white text-xs font-semibold rounded-lg flex items-center justify-center gap-1.5 cursor-pointer shadow-xs"
+                  >
+                    <Camera className="w-4 h-4" />
+                    <span>Snap &amp; Enhance Page ({scannedPages.length})</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    disabled={isRunningOcr}
+                    onClick={handleGrabOcrText}
+                    className="py-2.5 bg-[#2C93E3] hover:bg-[#1D7EC9] disabled:opacity-60 text-white text-xs font-semibold rounded-lg flex items-center justify-center gap-1.5 cursor-pointer shadow-xs"
+                    title="Extract text from camera feed and copy straight to PC clipboard"
+                  >
+                    {isRunningOcr ? (
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                    ) : (
+                      <ScanText className="w-4 h-4" />
+                    )}
+                    <span>{isRunningOcr ? 'Reading Text...' : 'Grab Text (OCR to Clipboard)'}</span>
+                  </button>
+                </div>
+
+                {ocrError && (
+                  <p className="text-xs text-red-400 bg-red-950/60 border border-red-800 rounded-lg px-3 py-2">
+                    {ocrError}
+                  </p>
+                )}
+
+                {ocrText && (
+                  <div className="bg-zinc-900 border border-[#2C93E3]/50 rounded-xl p-3 space-y-2">
+                    <div className="flex items-center justify-between text-xs">
+                      <span className="font-semibold text-[#2C93E3]">
+                        {ocrCopiedToast ? '✓ Copied to PC Clipboard!' : 'Extracted OCR Text'}
+                      </span>
+                      <div className="flex items-center gap-3">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            navigator.clipboard.writeText(ocrText);
+                            setOcrCopiedToast(true);
+                            setTimeout(() => setOcrCopiedToast(false), 2000);
+                          }}
+                          className="text-zinc-200 hover:text-white underline cursor-pointer"
+                        >
+                          Copy Again
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setOcrText('')}
+                          className="text-zinc-400 hover:text-red-400 cursor-pointer"
+                        >
+                          Clear
+                        </button>
+                      </div>
+                    </div>
+                    <textarea
+                      rows={3}
+                      value={ocrText}
+                      onChange={(e) => setOcrText(e.target.value)}
+                      className="w-full bg-zinc-950 border border-zinc-800 rounded-lg p-2 text-xs font-mono text-zinc-100 focus:border-[#2C93E3] focus:outline-none resize-y"
+                    />
+                  </div>
+                )}
               </div>
             )}
 
@@ -1019,36 +1109,38 @@ export default function QrGenerator() {
                   ))}
                 </div>
 
-                <button
-                  type="button"
-                  disabled={isBuildingPdf}
-                  onClick={handleDownloadScannedPdf}
-                  className="w-full py-2.5 px-4 bg-emerald-600 hover:bg-emerald-500 disabled:opacity-60 text-white text-xs font-semibold rounded-lg flex items-center justify-center gap-1.5 cursor-pointer"
-                >
-                  <FileText className="w-4 h-4" />
-                  <span>
-                    {isBuildingPdf
-                      ? 'Building Multi-Page PDF...'
-                      : `Download ${scannedPages.length}-Page PDF`}
-                  </span>
-                </button>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    disabled={isBuildingPdf}
+                    onClick={handleDownloadScannedPdf}
+                    className="py-2.5 px-4 bg-emerald-600 hover:bg-emerald-500 disabled:opacity-60 text-white text-xs font-semibold rounded-lg flex items-center justify-center gap-1.5 cursor-pointer"
+                  >
+                    <FileText className="w-4 h-4" />
+                    <span>
+                      {isBuildingPdf
+                        ? 'Building Multi-Page PDF...'
+                        : `Download ${scannedPages.length}-Page PDF`}
+                    </span>
+                  </button>
 
-                <button
-                  type="button"
-                  disabled={isBuildingPdf}
-                  onClick={async () => {
-                    setIsBuildingPdf(true);
-                    try {
-                      await openScannedPdfInStudio(scannedPages, window.location.origin);
-                    } finally {
-                      setIsBuildingPdf(false);
-                    }
-                  }}
-                  className="py-2.5 px-4 bg-[#F48120] hover:bg-[#DC6E12] disabled:opacity-60 text-white text-xs font-semibold rounded-lg flex items-center justify-center gap-1.5 cursor-pointer"
-                >
-                  <Sparkles className="w-4 h-4" />
-                  <span>Edit in PDF Studio →</span>
-                </button>
+                  <button
+                    type="button"
+                    disabled={isBuildingPdf}
+                    onClick={async () => {
+                      setIsBuildingPdf(true);
+                      try {
+                        await openScannedPdfInStudio(scannedPages, window.location.origin);
+                      } finally {
+                        setIsBuildingPdf(false);
+                      }
+                    }}
+                    className="py-2.5 px-4 bg-[#F48120] hover:bg-[#DC6E12] disabled:opacity-60 text-white text-xs font-semibold rounded-lg flex items-center justify-center gap-1.5 cursor-pointer"
+                  >
+                    <Sparkles className="w-4 h-4" />
+                    <span>Edit in PDF Studio →</span>
+                  </button>
+                </div>
               </div>
             )}
 
