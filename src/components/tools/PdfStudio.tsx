@@ -20,6 +20,7 @@ import {
   Edit3
 } from 'lucide-react';
 import * as pdfjsLib from 'pdfjs-dist';
+import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
 import {
   stampSignatureAtPosition,
   applyCustomWatermark,
@@ -33,17 +34,17 @@ import {
   type ReplaceTextOptions
 } from '@/utils/pdfEngine';
 
+pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
+
 type Mode = 'preview' | 'edit-text' | 'sign' | 'watermark' | 'merge' | 'convert';
 
 interface DetectedTextItem {
   id: number;
   str: string;
-  // Screen coordinates for highlight box overlay
   screenX: number;
   screenY: number;
   screenWidth: number;
   screenHeight: number;
-  // Exact native PDF point coordinates for pdf-lib
   pdfX: number;
   pdfY: number;
   pdfWidth: number;
@@ -64,7 +65,7 @@ export default function PdfStudio() {
   const [file, setFile] = useState<File | null>(null);
   const [originalBuffer, setOriginalBuffer] = useState<ArrayBuffer | null>(null);
   const [pdfBuffer, setPdfBuffer] = useState<ArrayBuffer | null>(null);
-  
+
   const [numPages, setNumPages] = useState<number>(1);
   const [currentPage, setCurrentPage] = useState<number>(1);
   const [activeMode, setActiveMode] = useState<Mode>('preview');
@@ -105,6 +106,7 @@ export default function PdfStudio() {
 
   const dragStartRef = useRef({ mouseX: 0, mouseY: 0, initialX: 0, initialY: 0 });
   const [convertTarget, setConvertTarget] = useState<'docx' | 'csv' | 'jpg'>('docx');
+  const hasImportedAirSyncRef = useRef(false);
 
   // 1. Render Current Page & Sample Text Colors
   useEffect(() => {
@@ -118,7 +120,7 @@ export default function PdfStudio() {
         const clonedBuffer = pdfBuffer.slice(0);
         const loadingTask = pdfjsLib.getDocument({ data: clonedBuffer });
         const pdf = await loadingTask.promise;
-        
+
         if (isCancelled) return;
         setNumPages(pdf.numPages);
 
@@ -129,7 +131,7 @@ export default function PdfStudio() {
         const viewport = page.getViewport({ scale: 1.2 });
         const canvas = canvasRef.current;
         if (!canvas || isCancelled) return;
-        
+
         const ctx = canvas.getContext('2d');
         if (!ctx) return;
 
@@ -145,7 +147,6 @@ export default function PdfStudio() {
 
         await renderTask.promise;
 
-        // Extract Text and sample exact pixel colors from rendered canvas
         const textContent = await page.getTextContent();
         if (isCancelled) return;
 
@@ -153,20 +154,19 @@ export default function PdfStudio() {
         textContent.items.forEach((item: any, idx: number) => {
           if (!item.str || !item.str.trim()) return;
 
-          // Native PDF point values
           const pdfX = item.transform[4];
           const pdfY = item.transform[5];
-          const fontSize = Math.sqrt(item.transform[0] * item.transform[0] + item.transform[1] * item.transform[1]);
+          const fontSize = Math.sqrt(
+            item.transform[0] * item.transform[0] + item.transform[1] * item.transform[1]
+          );
           const pdfWidth = item.width;
 
-          // Convert to canvas screen viewport
           const tx = pdfjsLib.Util.transform(viewport.transform, item.transform);
           const screenX = Math.round(tx[4]);
           const screenY = Math.round(tx[5] - fontSize * 1.05);
           const screenWidth = Math.round(item.width * (viewport.width / page.view[2]));
           const screenHeight = Math.round(fontSize * 1.25);
 
-          // Sample canvas pixel colors for exact text and background match
           let textColor = { r: 0.15, g: 0.15, b: 0.15 };
           let bgColor = { r: 1.0, g: 1.0, b: 1.0 };
 
@@ -180,32 +180,43 @@ export default function PdfStudio() {
             const d = imgData.data;
 
             let minLum = 999;
-            let darkR = 40, darkG = 40, darkB = 40;
+            let darkR = 40,
+              darkG = 40,
+              darkB = 40;
             let maxLum = -1;
-            let lightR = 255, lightG = 255, lightB = 255;
+            let lightR = 255,
+              lightG = 255,
+              lightB = 255;
 
             for (let i = 0; i < d.length; i += 4) {
-              const r = d[i], g = d[i + 1], b = d[i + 2];
+              const r = d[i],
+                g = d[i + 1],
+                b = d[i + 2];
               const lum = 0.299 * r + 0.587 * g + 0.114 * b;
-              
+
               if (lum < minLum) {
                 minLum = lum;
-                darkR = r; darkG = g; darkB = b;
+                darkR = r;
+                darkG = g;
+                darkB = b;
               }
               if (lum > maxLum) {
                 maxLum = lum;
-                lightR = r; lightG = g; lightB = b;
+                lightR = r;
+                lightG = g;
+                lightB = b;
               }
             }
 
             textColor = { r: darkR / 255, g: darkG / 255, b: darkB / 255 };
             bgColor = { r: lightR / 255, g: lightG / 255, b: lightB / 255 };
-          } catch (e) {
-            // Fallback gracefully if pixel sampling hits security edge case
+          } catch {
+            // Fallback gracefully
           }
 
           const fontStr = (item.fontName || '').toLowerCase();
-          const isBold = fontStr.includes('bold') || fontStr.includes('black') || fontStr.includes('heavy');
+          const isBold =
+            fontStr.includes('bold') || fontStr.includes('black') || fontStr.includes('heavy');
 
           items.push({
             id: idx,
@@ -239,49 +250,6 @@ export default function PdfStudio() {
     };
   }, [pdfBuffer, currentPage]);
 
-const hasImportedAirSyncRef = useRef(false);
-
-useEffect(() => {
-  const importBase64Pdf = (base64: string, filename: string) => {
-    if (hasImportedAirSyncRef.current) return;
-    hasImportedAirSyncRef.current = true;
-
-    const bin = atob(base64);
-    const bytes = Uint8Array.from(bin, (c) => c.charCodeAt(0));
-    const file = new File([bytes], filename || 'airsync-scan.pdf', {
-      type: 'application/pdf'
-    });
-    void handleIncomingFile(file);
-  };
-
-  // 1. Same-origin localStorage handoff (from QrGenerator.tsx)
-  try {
-    const raw = localStorage.getItem('airsync_pending_pdf');
-    if (raw) {
-      localStorage.removeItem('airsync_pending_pdf');
-      const parsed = JSON.parse(raw) as { base64?: string; filename?: string };
-      if (parsed.base64) {
-        importBase64Pdf(parsed.base64, parsed.filename || 'airsync-scan.pdf');
-      }
-    }
-  } catch {
-    // Ignore storage errors
-  }
-
-  // 2. Cross-origin postMessage handoff (from Chrome Extension)
-  const onMessage = (event: MessageEvent) => {
-    if (event.data?.type === 'AIRSYNC_PDF_IMPORT' && event.data?.base64) {
-      importBase64Pdf(event.data.base64, event.data.filename || 'airsync-scan.pdf');
-      if (event.source && typeof (event.source as Window).postMessage === 'function') {
-        (event.source as Window).postMessage({ type: 'AIRSYNC_PDF_ACK' }, event.origin || '*');
-      }
-    }
-  };
-
-  window.addEventListener('message', onMessage);
-  return () => window.removeEventListener('message', onMessage);
-}, []);
-
   const handleIncomingFile = async (uploadedFile: File) => {
     setError(null);
     setStatus(null);
@@ -302,7 +270,7 @@ useEffect(() => {
         setCurrentPage(1);
         setChangeCount(0);
         setStatus('Image converted to PDF session!');
-      } catch (err: any) {
+      } catch {
         setError('Failed to convert image to PDF.');
       } finally {
         setIsProcessing(false);
@@ -321,7 +289,66 @@ useEffect(() => {
     setPdfBuffer(buffer);
     setCurrentPage(1);
     setChangeCount(0);
+    setStatus(`Loaded "${uploadedFile.name}" from AirSync!`);
   };
+
+  // 2. Auto-import scanned PDF from AirSync (localStorage, window.name, or postMessage)
+  useEffect(() => {
+    const importBase64Pdf = (base64: string, filename: string) => {
+      if (hasImportedAirSyncRef.current) return;
+      hasImportedAirSyncRef.current = true;
+
+      const bin = atob(base64);
+      const bytes = Uint8Array.from(bin, (c) => c.charCodeAt(0));
+      const scannedFile = new File([bytes], filename || 'airsync-scan.pdf', {
+        type: 'application/pdf'
+      });
+      void handleIncomingFile(scannedFile);
+    };
+
+    // Channel A: Same-origin localStorage (from QrGenerator.tsx)
+    try {
+      const raw = localStorage.getItem('airsync_pending_pdf');
+      if (raw) {
+        localStorage.removeItem('airsync_pending_pdf');
+        const parsed = JSON.parse(raw) as { base64?: string; filename?: string };
+        if (parsed.base64) {
+          importBase64Pdf(parsed.base64, parsed.filename || 'airsync-scan.pdf');
+          return;
+        }
+      }
+    } catch {
+      // Ignore storage errors
+    }
+
+    // Channel B: Cross-origin window.name (from Chrome Extension window.open)
+    try {
+      if (window.name && window.name.includes('AIRSYNC_PDF_IMPORT')) {
+        const parsed = JSON.parse(window.name) as {
+          type?: string;
+          base64?: string;
+          filename?: string;
+        };
+        window.name = '';
+        if (parsed.type === 'AIRSYNC_PDF_IMPORT' && parsed.base64) {
+          importBase64Pdf(parsed.base64, parsed.filename || 'airsync-scan.pdf');
+          return;
+        }
+      }
+    } catch {
+      // Ignore parse errors
+    }
+
+    // Channel C: Cross-origin postMessage fallback
+    const onMessage = (event: MessageEvent) => {
+      if (event.data?.type === 'AIRSYNC_PDF_IMPORT' && event.data?.base64) {
+        importBase64Pdf(event.data.base64, event.data.filename || 'airsync-scan.pdf');
+      }
+    };
+
+    window.addEventListener('message', onMessage);
+    return () => window.removeEventListener('message', onMessage);
+  }, []);
 
   const handleRevertToOriginal = () => {
     if (!originalBuffer) return;
@@ -339,15 +366,27 @@ useEffect(() => {
       const deltaY = e.clientY - dragStartRef.current.mouseY;
       setStampPos((prev) => ({
         ...prev,
-        x: Math.max(0, Math.min(canvasDimensions.width - prev.width, dragStartRef.current.initialX + deltaX)),
-        y: Math.max(0, Math.min(canvasDimensions.height - prev.height, dragStartRef.current.initialY + deltaY)),
+        x: Math.max(
+          0,
+          Math.min(canvasDimensions.width - prev.width, dragStartRef.current.initialX + deltaX)
+        ),
+        y: Math.max(
+          0,
+          Math.min(canvasDimensions.height - prev.height, dragStartRef.current.initialY + deltaY)
+        )
       }));
     } else if (isDraggingWatermark) {
       const deltaX = e.clientX - dragStartRef.current.mouseX;
       const deltaY = e.clientY - dragStartRef.current.mouseY;
       setWatermarkPos({
-        x: Math.max(0, Math.min(canvasDimensions.width - 50, dragStartRef.current.initialX + deltaX)),
-        y: Math.max(0, Math.min(canvasDimensions.height - 40, dragStartRef.current.initialY + deltaY)),
+        x: Math.max(
+          0,
+          Math.min(canvasDimensions.width - 50, dragStartRef.current.initialX + deltaX)
+        ),
+        y: Math.max(
+          0,
+          Math.min(canvasDimensions.height - 40, dragStartRef.current.initialY + deltaY)
+        )
       });
     }
   };
@@ -378,11 +417,11 @@ useEffect(() => {
     const canvas = sigCanvasRef.current;
     const ctx = canvas?.getContext('2d');
     if (!canvas || !ctx) return;
-    
+
     const rect = canvas.getBoundingClientRect();
     const scaleX = canvas.width / rect.width;
     const scaleY = canvas.height / rect.height;
-    
+
     ctx.beginPath();
     ctx.moveTo((e.clientX - rect.left) * scaleX, (e.clientY - rect.top) * scaleY);
   };
@@ -392,11 +431,11 @@ useEffect(() => {
     const canvas = sigCanvasRef.current;
     const ctx = canvas?.getContext('2d');
     if (!canvas || !ctx) return;
-    
+
     const rect = canvas.getBoundingClientRect();
     const scaleX = canvas.width / rect.width;
     const scaleY = canvas.height / rect.height;
-    
+
     ctx.lineWidth = 5;
     ctx.lineTo((e.clientX - rect.left) * scaleX, (e.clientY - rect.top) * scaleY);
     ctx.stroke();
@@ -432,16 +471,21 @@ useEffect(() => {
         width: stampPos.width,
         height: stampPos.height,
         canvasWidth: canvasDimensions.width,
-        canvasHeight: canvasDimensions.height,
+        canvasHeight: canvasDimensions.height
       };
 
-      const signedBytes = await stampSignatureAtPosition(pdfBuffer, signatureData, currentPage - 1, pos);
+      const signedBytes = await stampSignatureAtPosition(
+        pdfBuffer,
+        signatureData,
+        currentPage - 1,
+        pos
+      );
       setPdfBuffer(signedBytes.buffer as ArrayBuffer);
       setSignatureData(null);
       setChangeCount((prev) => prev + 1);
       setActiveMode('preview');
       setStatus('Signature applied to current document!');
-    } catch (err: any) {
+    } catch {
       setError('Failed to apply signature.');
     } finally {
       setIsProcessing(false);
@@ -472,7 +516,7 @@ useEffect(() => {
       setChangeCount((prev) => prev + 1);
       setActiveMode('preview');
       setStatus('Text updated cleanly with zero line bleed!');
-    } catch (err: any) {
+    } catch {
       setError('Failed to update text.');
     } finally {
       setIsProcessing(false);
@@ -501,8 +545,12 @@ useEffect(() => {
       setPdfBuffer(result.buffer as ArrayBuffer);
       setChangeCount((prev) => prev + 1);
       setActiveMode('preview');
-      setStatus(watermarkAllPages ? 'Watermark applied to all pages!' : `Watermark applied to page ${currentPage}!`);
-    } catch (err: any) {
+      setStatus(
+        watermarkAllPages
+          ? 'Watermark applied to all pages!'
+          : `Watermark applied to page ${currentPage}!`
+      );
+    } catch {
       setError('Failed to apply watermark.');
     } finally {
       setIsProcessing(false);
@@ -521,7 +569,7 @@ useEffect(() => {
       setChangeCount((prev) => prev + 1);
       setActiveMode('preview');
       setStatus('Documents merged into session!');
-    } catch (err: any) {
+    } catch {
       setError('Failed to merge documents.');
     } finally {
       setIsProcessing(false);
@@ -530,7 +578,11 @@ useEffect(() => {
 
   const handleExportFinalPdf = () => {
     if (!pdfBuffer) return;
-    downloadData(new Uint8Array(pdfBuffer), `edited-${file?.name || 'document.pdf'}`, 'application/pdf');
+    downloadData(
+      new Uint8Array(pdfBuffer),
+      `edited-${file?.name || 'document.pdf'}`,
+      'application/pdf'
+    );
   };
 
   const handleExportConversion = async () => {
@@ -540,10 +592,18 @@ useEffect(() => {
     try {
       if (convertTarget === 'docx') {
         const docxBlob = await convertPdfToDocx(pdfBuffer);
-        downloadData(docxBlob, `${file?.name?.split('.')[0] || 'doc'}.docx`, 'application/msword');
+        downloadData(
+          docxBlob,
+          `${file?.name?.split('.')[0] || 'doc'}.docx`,
+          'application/msword'
+        );
       } else if (convertTarget === 'csv') {
         const csvString = await convertPdfToSpreadsheet(pdfBuffer);
-        downloadData(new Blob([csvString], { type: 'text/csv' }), `${file?.name?.split('.')[0] || 'data'}.csv`, 'text/csv');
+        downloadData(
+          new Blob([csvString], { type: 'text/csv' }),
+          `${file?.name?.split('.')[0] || 'data'}.csv`,
+          'text/csv'
+        );
       } else if (convertTarget === 'jpg') {
         const canvas = canvasRef.current;
         if (!canvas) throw new Error('Canvas not loaded');
@@ -554,7 +614,7 @@ useEffect(() => {
         link.click();
       }
       setStatus(`Successfully exported as .${convertTarget.toUpperCase()}!`);
-    } catch (err: any) {
+    } catch {
       setError('Conversion failed.');
     } finally {
       setIsProcessing(false);
@@ -562,7 +622,8 @@ useEffect(() => {
   };
 
   const downloadData = (data: Uint8Array | Blob, filename: string, mimeType: string) => {
-    const blob = data instanceof Blob ? data : new Blob([data as unknown as BlobPart], { type: mimeType });
+    const blob =
+      data instanceof Blob ? data : new Blob([data as unknown as BlobPart], { type: mimeType });
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
     link.href = url;
@@ -639,14 +700,17 @@ useEffect(() => {
               </button>
             )}
 
-            {/* ACTION BUTTONS */}
             {activeMode === 'sign' && (
               <button
                 onClick={handleApplySignature}
                 disabled={isProcessing || !signatureData}
                 className="flex items-center gap-1.5 px-3 py-1.5 bg-emerald-600 hover:bg-emerald-500 disabled:opacity-40 text-white font-semibold rounded-lg transition-all shadow-md"
               >
-                {isProcessing ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Check className="w-3.5 h-3.5" />}
+                {isProcessing ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <Check className="w-3.5 h-3.5" />
+                )}
                 <span>Burn Signature</span>
               </button>
             )}
@@ -657,7 +721,11 @@ useEffect(() => {
                 disabled={isProcessing || !selectedTextItem || !replacementValue}
                 className="flex items-center gap-1.5 px-3 py-1.5 bg-emerald-600 hover:bg-emerald-500 disabled:opacity-40 text-white font-semibold rounded-lg transition-all shadow-md"
               >
-                {isProcessing ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Check className="w-3.5 h-3.5" />}
+                {isProcessing ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <Check className="w-3.5 h-3.5" />
+                )}
                 <span>Save Replacement</span>
               </button>
             )}
@@ -668,7 +736,11 @@ useEffect(() => {
                 disabled={isProcessing}
                 className="flex items-center gap-1.5 px-3 py-1.5 bg-emerald-600 hover:bg-emerald-500 disabled:opacity-40 text-white font-semibold rounded-lg transition-all shadow-md"
               >
-                {isProcessing ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Check className="w-3.5 h-3.5" />}
+                {isProcessing ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <Check className="w-3.5 h-3.5" />
+                )}
                 <span>Apply Watermark</span>
               </button>
             )}
@@ -679,7 +751,11 @@ useEffect(() => {
                 disabled={isProcessing || mergeFiles.length === 0}
                 className="flex items-center gap-1.5 px-3 py-1.5 bg-emerald-600 hover:bg-emerald-500 disabled:opacity-40 text-white font-semibold rounded-lg transition-all shadow-md"
               >
-                {isProcessing ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Layers className="w-3.5 h-3.5" />}
+                {isProcessing ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <Layers className="w-3.5 h-3.5" />
+                )}
                 <span>Append {mergeFiles.length} File(s)</span>
               </button>
             )}
@@ -690,12 +766,15 @@ useEffect(() => {
                 disabled={isProcessing}
                 className="flex items-center gap-1.5 px-3 py-1.5 bg-emerald-600 hover:bg-emerald-500 disabled:opacity-40 text-white font-semibold rounded-lg transition-all shadow-md"
               >
-                {isProcessing ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Download className="w-3.5 h-3.5" />}
+                {isProcessing ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <Download className="w-3.5 h-3.5" />
+                )}
                 <span>Export .{convertTarget.toUpperCase()}</span>
               </button>
             )}
 
-            {/* EXPORT FINAL PDF */}
             <button
               onClick={handleExportFinalPdf}
               className="flex items-center gap-1.5 px-3.5 py-1.5 bg-zinc-800 hover:bg-zinc-700 text-emerald-400 border border-emerald-500/40 font-semibold rounded-lg text-xs transition-colors shadow-sm"
@@ -727,7 +806,10 @@ useEffect(() => {
       <div className="grid grid-cols-1 lg:grid-cols-12 min-h-[580px] relative">
         <div
           ref={stageContainerRef}
-          onDragOver={(e) => { e.preventDefault(); setIsDraggingFile(true); }}
+          onDragOver={(e) => {
+            e.preventDefault();
+            setIsDraggingFile(true);
+          }}
           onDragLeave={() => setIsDraggingFile(false)}
           onDrop={(e) => {
             e.preventDefault();
@@ -743,8 +825,12 @@ useEffect(() => {
           {!pdfBuffer ? (
             <label className="flex flex-col items-center justify-center p-12 border-2 border-dashed border-zinc-800 hover:border-emerald-500/60 rounded-xl cursor-pointer w-full max-w-md transition-colors bg-zinc-950/30">
               <Upload className="w-10 h-10 text-zinc-500 mb-3" />
-              <span className="text-sm font-semibold text-zinc-200">Drag & Drop PDF or Image here</span>
-              <span className="text-xs text-zinc-500 mt-1">Zero network uploads • Clean baseline editing</span>
+              <span className="text-sm font-semibold text-zinc-200">
+                Drag &amp; Drop PDF or Image here
+              </span>
+              <span className="text-xs text-zinc-500 mt-1">
+                Zero network uploads • Clean baseline editing
+              </span>
               <input
                 type="file"
                 accept="application/pdf,image/png,image/jpeg"
@@ -756,35 +842,34 @@ useEffect(() => {
             <div className="relative shadow-2xl rounded border border-zinc-800 bg-white">
               <canvas ref={canvasRef} className="block max-w-full h-auto" />
 
-              {/* OVERLAY: DETECTED TEXT BOXES FOR EDITING */}
-              {activeMode === 'edit-text' && detectedTexts.map((item) => (
-                <div
-                  key={item.id}
-                  onClick={() => {
-                    setSelectedTextItem(item);
-                    setReplacementValue(item.str);
-                  }}
-                  style={{
-                    left: `${item.screenX}px`,
-                    top: `${item.screenY}px`,
-                    width: `${item.screenWidth}px`,
-                    height: `${item.screenHeight}px`,
-                  }}
-                  title={`Click to edit: "${item.str}"`}
-                  className={`absolute cursor-pointer border transition-colors ${
-                    selectedTextItem?.id === item.id
-                      ? 'border-blue-500 bg-blue-500/25 z-20'
-                      : 'border-transparent hover:border-blue-400 hover:bg-blue-400/15'
-                  }`}
-                />
-              ))}
+              {activeMode === 'edit-text' &&
+                detectedTexts.map((item) => (
+                  <div
+                    key={item.id}
+                    onClick={() => {
+                      setSelectedTextItem(item);
+                      setReplacementValue(item.str);
+                    }}
+                    style={{
+                      left: `${item.screenX}px`,
+                      top: `${item.screenY}px`,
+                      width: `${item.screenWidth}px`,
+                      height: `${item.screenHeight}px`
+                    }}
+                    title={`Click to edit: "${item.str}"`}
+                    className={`absolute cursor-pointer border transition-colors ${
+                      selectedTextItem?.id === item.id
+                        ? 'border-blue-500 bg-blue-500/25 z-20'
+                        : 'border-transparent hover:border-blue-400 hover:bg-blue-400/15'
+                    }`}
+                  />
+                ))}
 
-              {/* INLINE POPUP OVER SELECTED TEXT */}
               {activeMode === 'edit-text' && selectedTextItem && (
                 <div
                   style={{
                     left: `${selectedTextItem.screenX}px`,
-                    top: `${selectedTextItem.screenY - 36}px`,
+                    top: `${selectedTextItem.screenY - 36}px`
                   }}
                   className="absolute z-30 flex items-center gap-1.5 bg-zinc-900 border border-zinc-700 px-2 py-1 rounded-lg shadow-xl"
                 >
@@ -814,43 +899,55 @@ useEffect(() => {
                 </div>
               )}
 
-              {/* OVERLAY: DRAGGABLE SIGNATURE */}
               {activeMode === 'sign' && signatureData && (
                 <div
                   onMouseDown={(e) => {
                     e.stopPropagation();
                     setIsDraggingStamp(true);
-                    dragStartRef.current = { mouseX: e.clientX, mouseY: e.clientY, initialX: stampPos.x, initialY: stampPos.y };
+                    dragStartRef.current = {
+                      mouseX: e.clientX,
+                      mouseY: e.clientY,
+                      initialX: stampPos.x,
+                      initialY: stampPos.y
+                    };
                   }}
                   style={{
                     left: `${stampPos.x}px`,
                     top: `${stampPos.y}px`,
                     width: `${stampPos.width}px`,
-                    height: `${stampPos.height}px`,
+                    height: `${stampPos.height}px`
                   }}
                   className="absolute cursor-move border-2 border-emerald-500 bg-emerald-500/20 flex flex-col items-center justify-center group"
                 >
-                  <img src={signatureData} alt="Signature" className="max-w-full max-h-full object-contain pointer-events-none" />
+                  <img
+                    src={signatureData}
+                    alt="Signature"
+                    className="max-w-full max-h-full object-contain pointer-events-none"
+                  />
                   <div className="absolute -top-5 left-0 bg-emerald-600 text-white text-[9px] px-1 rounded flex items-center gap-1 font-mono whitespace-nowrap">
                     <Move className="w-2.5 h-2.5" /> Drag signature
                   </div>
                 </div>
               )}
 
-              {/* OVERLAY: DRAGGABLE WATERMARK */}
               {activeMode === 'watermark' && (
                 <div
                   onMouseDown={(e) => {
                     e.stopPropagation();
                     setIsDraggingWatermark(true);
-                    dragStartRef.current = { mouseX: e.clientX, mouseY: e.clientY, initialX: watermarkPos.x, initialY: watermarkPos.y };
+                    dragStartRef.current = {
+                      mouseX: e.clientX,
+                      mouseY: e.clientY,
+                      initialX: watermarkPos.x,
+                      initialY: watermarkPos.y
+                    };
                   }}
                   style={{
                     left: `${watermarkPos.x}px`,
                     top: `${watermarkPos.y}px`,
                     transform: `rotate(${watermarkRotation}deg)`,
                     transformOrigin: 'top left',
-                    opacity: watermarkOpacity,
+                    opacity: watermarkOpacity
                   }}
                   className="absolute cursor-move border-2 border-dashed border-red-500 bg-red-500/10 px-3 py-1 flex flex-col items-center justify-center group select-none whitespace-nowrap"
                 >
@@ -883,23 +980,28 @@ useEffect(() => {
               </h3>
             </div>
 
-            {/* TAB: PREVIEW */}
             {activeMode === 'preview' && (
               <div className="text-xs text-zinc-400 space-y-2">
                 <p>Choose an action tab above to modify this document in-memory.</p>
                 <div className="bg-zinc-950 p-3 rounded-lg border border-zinc-800 space-y-1.5 font-mono text-[11px]">
-                  <div>File: <span className="text-zinc-200">{file?.name}</span></div>
-                  <div>Total Pages: <span className="text-emerald-400">{numPages}</span></div>
-                  <div>Applied Edits: <span className="text-emerald-400">{changeCount}</span></div>
+                  <div>
+                    File: <span className="text-zinc-200">{file?.name}</span>
+                  </div>
+                  <div>
+                    Total Pages: <span className="text-emerald-400">{numPages}</span>
+                  </div>
+                  <div>
+                    Applied Edits: <span className="text-emerald-400">{changeCount}</span>
+                  </div>
                 </div>
               </div>
             )}
 
-            {/* TAB: EDIT EXISTING TEXT */}
             {activeMode === 'edit-text' && (
               <div className="space-y-3">
                 <div className="text-xs text-zinc-400">
-                  💡 <span className="text-zinc-200">Click any text on the document</span> to select and rewrite it in place.
+                  💡 <span className="text-zinc-200">Click any text on the document</span> to select
+                  and rewrite it in place.
                 </div>
 
                 {selectedTextItem ? (
@@ -912,7 +1014,9 @@ useEffect(() => {
                     </div>
 
                     <div className="pt-2">
-                      <label className="text-[11px] text-zinc-400 block mb-1">Replacement Text</label>
+                      <label className="text-[11px] text-zinc-400 block mb-1">
+                        Replacement Text
+                      </label>
                       <input
                         type="text"
                         value={replacementValue}
@@ -927,12 +1031,21 @@ useEffect(() => {
                         <span
                           className="w-3.5 h-3.5 rounded-full inline-block border border-zinc-700"
                           style={{
-                            backgroundColor: `rgb(${Math.round(selectedTextItem.textColor.r * 255)}, ${Math.round(selectedTextItem.textColor.g * 255)}, ${Math.round(selectedTextItem.textColor.b * 255)})`
+                            backgroundColor: `rgb(${Math.round(
+                              selectedTextItem.textColor.r * 255
+                            )}, ${Math.round(selectedTextItem.textColor.g * 255)}, ${Math.round(
+                              selectedTextItem.textColor.b * 255
+                            )})`
                           }}
                         />
                         <span className="font-mono text-[10px] text-zinc-400">Auto-Matched</span>
                       </div>
-                      <div>Weight: <span className="text-zinc-300">{selectedTextItem.isBold ? 'Bold' : 'Regular'}</span></div>
+                      <div>
+                        Weight:{' '}
+                        <span className="text-zinc-300">
+                          {selectedTextItem.isBold ? 'Bold' : 'Regular'}
+                        </span>
+                      </div>
                     </div>
                   </div>
                 ) : (
@@ -943,7 +1056,6 @@ useEffect(() => {
               </div>
             )}
 
-            {/* TAB: SIGN */}
             {activeMode === 'sign' && (
               <div className="space-y-3">
                 <div className="flex items-center justify-between">
@@ -954,7 +1066,9 @@ useEffect(() => {
                         key={c.id}
                         onClick={() => setSigColor(c.hex)}
                         className={`w-5 h-5 rounded-full ${c.bg} border-2 transition-transform ${
-                          sigColor === c.hex ? 'border-emerald-400 scale-110 shadow' : 'border-transparent'
+                          sigColor === c.hex
+                            ? 'border-emerald-400 scale-110 shadow'
+                            : 'border-transparent'
                         }`}
                         title={`${c.label} Ink`}
                       />
@@ -973,7 +1087,7 @@ useEffect(() => {
                   style={{
                     width: '100%',
                     height: '100px',
-                    cursor: `url('/10601400_41915.svg') 0 32, crosshair`,
+                    cursor: `url('/10601400_41915.svg') 0 32, crosshair`
                   }}
                   className="border border-zinc-400 bg-white rounded-lg shadow-inner"
                 />
@@ -996,11 +1110,11 @@ useEffect(() => {
               </div>
             )}
 
-            {/* TAB: WATERMARK */}
             {activeMode === 'watermark' && (
               <div className="space-y-3">
                 <div className="text-xs text-zinc-400 mb-1">
-                  💡 <span className="text-zinc-200">Drag the watermark box</span> anywhere on the document canvas.
+                  💡 <span className="text-zinc-200">Drag the watermark box</span> anywhere on the
+                  document canvas.
                 </div>
                 <div>
                   <label className="text-[11px] text-zinc-400 block mb-1">Watermark Text</label>
@@ -1012,7 +1126,9 @@ useEffect(() => {
                   />
                 </div>
                 <div>
-                  <label className="text-[11px] text-zinc-400 block mb-1">Font Size ({watermarkFontSize}px)</label>
+                  <label className="text-[11px] text-zinc-400 block mb-1">
+                    Font Size ({watermarkFontSize}px)
+                  </label>
                   <input
                     type="range"
                     min="18"
@@ -1024,7 +1140,9 @@ useEffect(() => {
                   />
                 </div>
                 <div>
-                  <label className="text-[11px] text-zinc-400 block mb-1">Opacity ({Math.round(watermarkOpacity * 100)}%)</label>
+                  <label className="text-[11px] text-zinc-400 block mb-1">
+                    Opacity ({Math.round(watermarkOpacity * 100)}%)
+                  </label>
                   <input
                     type="range"
                     min="0.05"
@@ -1036,7 +1154,9 @@ useEffect(() => {
                   />
                 </div>
                 <div>
-                  <label className="text-[11px] text-zinc-400 block mb-1">Rotation ({watermarkRotation}°)</label>
+                  <label className="text-[11px] text-zinc-400 block mb-1">
+                    Rotation ({watermarkRotation}°)
+                  </label>
                   <input
                     type="range"
                     min="-90"
@@ -1062,10 +1182,11 @@ useEffect(() => {
               </div>
             )}
 
-            {/* TAB: MERGE */}
             {activeMode === 'merge' && (
               <div className="space-y-3">
-                <span className="text-xs text-zinc-400 block">Append extra PDF files to this document:</span>
+                <span className="text-xs text-zinc-400 block">
+                  Append extra PDF files to this document:
+                </span>
                 <label className="border border-dashed border-zinc-700 hover:border-emerald-500/60 rounded-lg p-4 bg-zinc-950 flex flex-col items-center justify-center cursor-pointer transition-colors">
                   <Upload className="w-5 h-5 text-zinc-400 mb-1" />
                   <span className="text-xs text-zinc-300">Choose PDF(s) to append</span>
@@ -1085,7 +1206,10 @@ useEffect(() => {
                 {mergeFiles.length > 0 && (
                   <div className="space-y-1.5 max-h-36 overflow-y-auto">
                     {mergeFiles.map((f, idx) => (
-                      <div key={idx} className="flex justify-between items-center text-xs bg-zinc-950 p-2 rounded border border-zinc-800">
+                      <div
+                        key={idx}
+                        className="flex justify-between items-center text-xs bg-zinc-950 p-2 rounded border border-zinc-800"
+                      >
                         <span className="truncate max-w-[180px] text-zinc-300">{f.name}</span>
                         <button
                           onClick={() => setMergeFiles((prev) => prev.filter((_, i) => i !== idx))}
@@ -1100,10 +1224,11 @@ useEffect(() => {
               </div>
             )}
 
-            {/* TAB: CONVERT */}
             {activeMode === 'convert' && (
               <div className="space-y-3">
-                <span className="text-xs text-zinc-400 block">Export document as another format:</span>
+                <span className="text-xs text-zinc-400 block">
+                  Export document as another format:
+                </span>
                 <div className="grid grid-cols-3 gap-2">
                   {[
                     { id: 'docx', label: 'Word (.docx)', icon: FileText },
@@ -1127,7 +1252,6 @@ useEffect(() => {
               </div>
             )}
 
-            {/* Status & Alerts */}
             {status && (
               <div className="px-3 py-2 bg-emerald-950/40 border border-emerald-900/60 rounded-lg text-emerald-400 text-xs flex items-center gap-2">
                 <CheckCircle2 className="w-4 h-4 shrink-0" />
