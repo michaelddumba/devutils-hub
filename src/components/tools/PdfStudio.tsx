@@ -17,7 +17,8 @@ import {
   Layers,
   RotateCcw,
   Check,
-  Edit3
+  Edit3,
+  Languages
 } from 'lucide-react';
 import * as pdfjsLib from 'pdfjs-dist';
 import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
@@ -33,10 +34,89 @@ import {
   type WatermarkOptions,
   type ReplaceTextOptions
 } from '@/utils/pdfEngine';
+import { SUPPORTED_LANGUAGES, translatePdfDocument } from '@/utils/pdfTranslator';
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
 
-type Mode = 'preview' | 'edit-text' | 'sign' | 'watermark' | 'merge' | 'convert';
+type Mode = 'preview' | 'edit-text' | 'translate' | 'sign' | 'watermark' | 'merge' | 'convert';
+
+const VALID_MODES: Mode[] = [
+  'preview',
+  'edit-text',
+  'translate',
+  'sign',
+  'watermark',
+  'merge',
+  'convert'
+];
+const MODE_STORAGE_KEY = 'pdfstudio_active_mode';
+
+// Lightweight IndexedDB helper so PDFs survive page refreshes without hitting 5MB localStorage limits
+const SESSION_DB_NAME = 'pdfstudio_session_db';
+const SESSION_STORE_NAME = 'active_session';
+
+interface PersistedPdfSession {
+  fileName: string;
+  originalBuffer: ArrayBuffer;
+  pdfBuffer: ArrayBuffer;
+  currentPage: number;
+  changeCount: number;
+}
+
+function openSessionDb(): Promise<IDBDatabase> {
+  return new Promise((resolve, reject) => {
+    const req = indexedDB.open(SESSION_DB_NAME, 1);
+    req.onupgradeneeded = () => {
+      if (!req.result.objectStoreNames.contains(SESSION_STORE_NAME)) {
+        req.result.createObjectStore(SESSION_STORE_NAME);
+      }
+    };
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error);
+  });
+}
+
+async function savePersistedSession(session: PersistedPdfSession): Promise<void> {
+  try {
+    const db = await openSessionDb();
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction(SESSION_STORE_NAME, 'readwrite');
+      tx.objectStore(SESSION_STORE_NAME).put(session, 'current');
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+    });
+  } catch {
+    // Ignore storage quota / private mode errors
+  }
+}
+
+async function loadPersistedSession(): Promise<PersistedPdfSession | null> {
+  try {
+    const db = await openSessionDb();
+    return await new Promise<PersistedPdfSession | null>((resolve, reject) => {
+      const tx = db.transaction(SESSION_STORE_NAME, 'readonly');
+      const req = tx.objectStore(SESSION_STORE_NAME).get('current');
+      req.onsuccess = () => resolve((req.result as PersistedPdfSession) || null);
+      req.onerror = () => reject(req.error);
+    });
+  } catch {
+    return null;
+  }
+}
+
+async function clearPersistedSession(): Promise<void> {
+  try {
+    const db = await openSessionDb();
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction(SESSION_STORE_NAME, 'readwrite');
+      tx.objectStore(SESSION_STORE_NAME).delete('current');
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+    });
+  } catch {
+    // Ignore errors
+  }
+}
 
 interface DetectedTextItem {
   id: number;
@@ -68,7 +148,15 @@ export default function PdfStudio() {
 
   const [numPages, setNumPages] = useState<number>(1);
   const [currentPage, setCurrentPage] = useState<number>(1);
-  const [activeMode, setActiveMode] = useState<Mode>('preview');
+  const [activeMode, setActiveMode] = useState<Mode>(() => {
+    try {
+      const saved = localStorage.getItem(MODE_STORAGE_KEY) as Mode | null;
+      if (saved && VALID_MODES.includes(saved)) return saved;
+    } catch {
+      // Ignore storage errors
+    }
+    return 'preview';
+  });
   const [isProcessing, setIsProcessing] = useState(false);
   const [status, setStatus] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -86,6 +174,11 @@ export default function PdfStudio() {
   const [detectedTexts, setDetectedTexts] = useState<DetectedTextItem[]>([]);
   const [selectedTextItem, setSelectedTextItem] = useState<DetectedTextItem | null>(null);
   const [replacementValue, setReplacementValue] = useState<string>('');
+
+  // --- TRANSLATION STATE ---
+  const [sourceLang, setSourceLang] = useState<string>('auto');
+  const [targetLang, setTargetLang] = useState<string>('es');
+  const [translateAllPages, setTranslateAllPages] = useState<boolean>(false);
 
   // --- SIGNATURE STATE ---
   const sigCanvasRef = useRef<HTMLCanvasElement>(null);
@@ -107,6 +200,29 @@ export default function PdfStudio() {
   const dragStartRef = useRef({ mouseX: 0, mouseY: 0, initialX: 0, initialY: 0 });
   const [convertTarget, setConvertTarget] = useState<'docx' | 'csv' | 'jpg'>('docx');
   const hasImportedAirSyncRef = useRef(false);
+
+  // Persist active tool tab across refreshes
+  const selectMode = (nextMode: Mode) => {
+    setActiveMode(nextMode);
+    setSelectedTextItem(null);
+    try {
+      localStorage.setItem(MODE_STORAGE_KEY, nextMode);
+    } catch {
+      // Ignore storage errors
+    }
+  };
+
+  // Persist current PDF session into IndexedDB whenever document state updates
+  useEffect(() => {
+    if (!pdfBuffer || !originalBuffer || !file) return;
+    void savePersistedSession({
+      fileName: file.name,
+      originalBuffer: originalBuffer.slice(0),
+      pdfBuffer: pdfBuffer.slice(0),
+      currentPage,
+      changeCount
+    });
+  }, [pdfBuffer, originalBuffer, file, currentPage, changeCount]);
 
   // 1. Render Current Page & Sample Text Colors
   useEffect(() => {
@@ -289,10 +405,10 @@ export default function PdfStudio() {
     setPdfBuffer(buffer);
     setCurrentPage(1);
     setChangeCount(0);
-    setStatus(`Loaded "${uploadedFile.name}" from AirSync!`);
+    setStatus(`Loaded "${uploadedFile.name}"!`);
   };
 
-  // 2. Auto-import scanned PDF from AirSync (localStorage, window.name, or postMessage)
+  // 2. Auto-import scanned PDF from AirSync OR restore persisted IndexedDB session on reload
   useEffect(() => {
     const importBase64Pdf = (base64: string, filename: string) => {
       if (hasImportedAirSyncRef.current) return;
@@ -339,7 +455,20 @@ export default function PdfStudio() {
       // Ignore parse errors
     }
 
-    // Channel C: Cross-origin postMessage fallback
+    // Channel C: Restore previous PDF session on page refresh (F5)
+    void loadPersistedSession().then((saved) => {
+      if (!saved || hasImportedAirSyncRef.current) return;
+      const restoredFile = new File([saved.pdfBuffer], saved.fileName || 'document.pdf', {
+        type: 'application/pdf'
+      });
+      setFile(restoredFile);
+      setOriginalBuffer(saved.originalBuffer);
+      setPdfBuffer(saved.pdfBuffer);
+      setCurrentPage(saved.currentPage || 1);
+      setChangeCount(saved.changeCount || 0);
+    });
+
+    // Channel D: Cross-origin postMessage fallback
     const onMessage = (event: MessageEvent) => {
       if (event.data?.type === 'AIRSYNC_PDF_IMPORT' && event.data?.base64) {
         importBase64Pdf(event.data.base64, event.data.filename || 'airsync-scan.pdf');
@@ -410,7 +539,7 @@ export default function PdfStudio() {
     ctx.lineCap = 'round';
     ctx.lineJoin = 'round';
     ctx.strokeStyle = sigColor;
-  }, [sigColor]);
+  }, [sigColor, activeMode]);
 
   const startDrawSig = (e: React.MouseEvent<HTMLCanvasElement>) => {
     setIsDrawingSig(true);
@@ -483,7 +612,6 @@ export default function PdfStudio() {
       setPdfBuffer(signedBytes.buffer as ArrayBuffer);
       setSignatureData(null);
       setChangeCount((prev) => prev + 1);
-      setActiveMode('preview');
       setStatus('Signature applied to current document!');
     } catch {
       setError('Failed to apply signature.');
@@ -514,10 +642,40 @@ export default function PdfStudio() {
       setPdfBuffer(editedBytes.buffer as ArrayBuffer);
       setSelectedTextItem(null);
       setChangeCount((prev) => prev + 1);
-      setActiveMode('preview');
       setStatus('Text updated cleanly with zero line bleed!');
     } catch {
       setError('Failed to update text.');
+    } finally {
+      setIsProcessing(false);
+    }
+  };
+
+  // LAYOUT-PRESERVING PDF TRANSLATION
+  const handleTranslatePdf = async () => {
+    if (!pdfBuffer) return;
+    setIsProcessing(true);
+    setError(null);
+    setStatus('Translating PDF text while preserving layout...');
+    try {
+      const translatedBytes = await translatePdfDocument(pdfBuffer, {
+        sourceLang,
+        targetLang,
+        applyToAllPages: translateAllPages,
+        targetPageIndex: currentPage - 1,
+        onProgress: (msg) => setStatus(msg)
+      });
+
+      setPdfBuffer(translatedBytes.buffer as ArrayBuffer);
+      setChangeCount((prev) => prev + 1);
+      const targetName =
+        SUPPORTED_LANGUAGES.find((l) => l.code === targetLang)?.label || targetLang;
+      setStatus(
+        translateAllPages
+          ? `Translated all ${numPages} pages to ${targetName}!`
+          : `Translated page ${currentPage} to ${targetName}!`
+      );
+    } catch (err: any) {
+      setError(err?.message || 'PDF translation failed.');
     } finally {
       setIsProcessing(false);
     }
@@ -544,7 +702,6 @@ export default function PdfStudio() {
       const result = await applyCustomWatermark(pdfBuffer, opts);
       setPdfBuffer(result.buffer as ArrayBuffer);
       setChangeCount((prev) => prev + 1);
-      setActiveMode('preview');
       setStatus(
         watermarkAllPages
           ? 'Watermark applied to all pages!'
@@ -567,7 +724,6 @@ export default function PdfStudio() {
       setPdfBuffer(mergedBytes.buffer as ArrayBuffer);
       setMergeFiles([]);
       setChangeCount((prev) => prev + 1);
-      setActiveMode('preview');
       setStatus('Documents merged into session!');
     } catch {
       setError('Failed to merge documents.');
@@ -642,6 +798,7 @@ export default function PdfStudio() {
           {[
             { id: 'preview', label: 'Inspect', icon: FileText },
             { id: 'edit-text', label: 'Edit Text', icon: Edit3 },
+            { id: 'translate', label: 'Translate', icon: Languages },
             { id: 'sign', label: 'Sign Document', icon: PenTool },
             { id: 'watermark', label: 'Watermark', icon: FileCode },
             { id: 'merge', label: 'Merge / Append', icon: Layers },
@@ -651,10 +808,7 @@ export default function PdfStudio() {
             return (
               <button
                 key={mode.id}
-                onClick={() => {
-                  setActiveMode(mode.id as Mode);
-                  setSelectedTextItem(null);
-                }}
+                onClick={() => selectMode(mode.id as Mode)}
                 className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap transition-all ${
                   activeMode === mode.id
                     ? 'bg-emerald-500/20 text-emerald-400 border border-emerald-500/40'
@@ -697,6 +851,21 @@ export default function PdfStudio() {
                 title="Revert all changes"
               >
                 <RotateCcw className="w-3 h-3" /> Revert
+              </button>
+            )}
+
+            {activeMode === 'translate' && (
+              <button
+                onClick={handleTranslatePdf}
+                disabled={isProcessing}
+                className="flex items-center gap-1.5 px-3 py-1.5 bg-emerald-600 hover:bg-emerald-500 disabled:opacity-40 text-white font-semibold rounded-lg transition-all shadow-md"
+              >
+                {isProcessing ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <Languages className="w-3.5 h-3.5" />
+                )}
+                <span>{translateAllPages ? 'Translate All Pages' : 'Translate Page'}</span>
               </button>
             )}
 
@@ -792,6 +961,9 @@ export default function PdfStudio() {
                 setMergeFiles([]);
                 setSelectedTextItem(null);
                 setChangeCount(0);
+                setStatus(null);
+                setError(null);
+                void clearPersistedSession();
               }}
               className="text-red-400 hover:text-red-300 p-1"
               title="Close document"
@@ -973,6 +1145,7 @@ export default function PdfStudio() {
               <h3 className="text-sm font-semibold text-zinc-100 flex items-center gap-2">
                 {activeMode === 'preview' && 'Document Inspector'}
                 {activeMode === 'edit-text' && 'Edit Original PDF Text'}
+                {activeMode === 'translate' && 'Translate PDF (Layout Intact)'}
                 {activeMode === 'sign' && 'Sign & Stamp'}
                 {activeMode === 'watermark' && 'Watermark Document'}
                 {activeMode === 'merge' && 'Merge / Append PDFs'}
@@ -985,7 +1158,7 @@ export default function PdfStudio() {
                 <p>Choose an action tab above to modify this document in-memory.</p>
                 <div className="bg-zinc-950 p-3 rounded-lg border border-zinc-800 space-y-1.5 font-mono text-[11px]">
                   <div>
-                    File: <span className="text-zinc-200">{file?.name}</span>
+                    File: <span className="text-zinc-200">{file?.name || 'None loaded'}</span>
                   </div>
                   <div>
                     Total Pages: <span className="text-emerald-400">{numPages}</span>
@@ -1053,6 +1226,82 @@ export default function PdfStudio() {
                     Hover and click any existing text on page {currentPage} to modify it.
                   </div>
                 )}
+              </div>
+            )}
+
+            {/* TAB: TRANSLATE PDF */}
+            {activeMode === 'translate' && (
+              <div className="space-y-3.5">
+                <p className="text-xs text-zinc-400">
+                  Translates sentences in place while preserving original positions, colors, and
+                  Unicode scripts.
+                </p>
+
+                <div>
+                  <label className="text-[11px] text-zinc-400 block mb-1">Source Language</label>
+                  <select
+                    value={sourceLang}
+                    onChange={(e) => setSourceLang(e.target.value)}
+                    className="w-full bg-zinc-950 border border-zinc-700 rounded-lg px-3 py-2 text-xs text-zinc-100"
+                  >
+                    {SUPPORTED_LANGUAGES.map((lang) => (
+                      <option key={lang.code} value={lang.code}>
+                        {lang.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label className="text-[11px] text-zinc-400 block mb-1">Target Language</label>
+                  <select
+                    value={targetLang}
+                    onChange={(e) => setTargetLang(e.target.value)}
+                    className="w-full bg-zinc-950 border border-zinc-700 rounded-lg px-3 py-2 text-xs text-zinc-100"
+                  >
+                    {SUPPORTED_LANGUAGES.filter((l) => l.code !== 'auto').map((lang) => (
+                      <option key={lang.code} value={lang.code}>
+                        {lang.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div className="flex items-center gap-2 pt-1">
+                  <input
+                    type="checkbox"
+                    id="translateAllPages"
+                    checked={translateAllPages}
+                    onChange={(e) => setTranslateAllPages(e.target.checked)}
+                    className="accent-emerald-500 rounded"
+                  />
+                  <label
+                    htmlFor="translateAllPages"
+                    className="text-xs text-zinc-300 cursor-pointer"
+                  >
+                    Translate all {numPages} pages (unchecked = page {currentPage} only)
+                  </label>
+                </div>
+
+                <button
+                  type="button"
+                  disabled={!pdfBuffer || isProcessing}
+                  onClick={handleTranslatePdf}
+                  className="w-full py-2.5 bg-emerald-600 hover:bg-emerald-500 disabled:opacity-40 text-white text-xs font-semibold rounded-lg flex items-center justify-center gap-1.5 transition-colors cursor-pointer shadow-md"
+                >
+                  {isProcessing ? (
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                  ) : (
+                    <Languages className="w-4 h-4" />
+                  )}
+                  <span>
+                    {isProcessing
+                      ? 'Translating...'
+                      : translateAllPages
+                      ? `Translate All ${numPages} Pages`
+                      : `Translate Page ${currentPage}`}
+                  </span>
+                </button>
               </div>
             )}
 
