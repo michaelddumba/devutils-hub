@@ -92,3 +92,58 @@ export async function extractTextFromVideoFrame(
     confidence: Math.round(data?.confidence || 0)
   };
 }
+
+export const OCR_TARGET_LANGUAGES = [
+  { code: 'en', label: 'English' },
+  { code: 'es', label: 'Spanish' },
+  { code: 'fr', label: 'French' },
+  { code: 'de', label: 'German' },
+  { code: 'pt', label: 'Portuguese' },
+  { code: 'sw', label: 'Swahili' },
+  { code: 'lg', label: 'Luganda' },
+  { code: 'ar', label: 'Arabic' },
+  { code: 'hi', label: 'Hindi' },
+  { code: 'zh-CN', label: 'Chinese' },
+  { code: 'ja', label: 'Japanese' },
+  { code: 'ko', label: 'Korean' },
+  { code: 'ru', label: 'Russian' }
+];
+
+/**
+ * Translates OCR-extracted text into targetLang using instant cloud translation
+ * with automatic fallback to Chrome's built-in on-device Translator API.
+ */
+export async function translateOcrText(text: string, targetLang: string): Promise<string> {
+  const cleaned = text.trim();
+  if (!cleaned) return '';
+
+  try {
+    const url = `https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=${encodeURIComponent(
+      targetLang
+    )}&dt=t&q=${encodeURIComponent(cleaned)}`;
+    const res = await fetch(url);
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const data = await res.json();
+    if (Array.isArray(data?.[0])) {
+      const translated = data[0].map((seg: any) => seg?.[0] || '').join('').trim();
+      if (translated) return translated;
+    }
+  } catch {
+    // Fallback to Chrome Built-in On-Device Translator API
+    const TranslatorCtor = (window as any).Translator;
+    if (TranslatorCtor) {
+      try {
+        const translator = await TranslatorCtor.create({
+          sourceLanguage: 'en',
+          targetLanguage: targetLang
+        });
+        const out = await translator.translate(cleaned);
+        if (out) return out;
+      } catch {
+        // Ignore if unavailable
+      }
+    }
+  }
+
+  throw new Error('Translation failed. Check your connection and try again.');
+}
