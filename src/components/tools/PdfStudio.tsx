@@ -34,7 +34,11 @@ import {
   type WatermarkOptions,
   type ReplaceTextOptions
 } from '@/utils/pdfEngine';
-import { SUPPORTED_LANGUAGES, translatePdfDocument } from '@/utils/pdfTranslator';
+import {
+  SUPPORTED_LANGUAGES,
+  translatePdfDocument,
+  detectDocumentLanguage
+} from '@/utils/pdfTranslator';
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
 
@@ -177,6 +181,7 @@ export default function PdfStudio() {
 
   // --- TRANSLATION STATE ---
   const [sourceLang, setSourceLang] = useState<string>('auto');
+  const [detectedSourceLang, setDetectedSourceLang] = useState<string | null>(null);
   const [targetLang, setTargetLang] = useState<string>('es');
   const [translateAllPages, setTranslateAllPages] = useState<boolean>(false);
 
@@ -223,6 +228,20 @@ export default function PdfStudio() {
       changeCount
     });
   }, [pdfBuffer, originalBuffer, file, currentPage, changeCount]);
+
+  // Auto-detect source language when Translate tab is active
+  useEffect(() => {
+    if (activeMode !== 'translate' || sourceLang !== 'auto' || detectedTexts.length === 0) return;
+    let cancelled = false;
+    void detectDocumentLanguage(detectedTexts.map((t) => t.str)).then((code) => {
+      if (!cancelled && code) {
+        setDetectedSourceLang(code);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeMode, sourceLang, detectedTexts]);
 
   // 1. Render Current Page & Sample Text Colors
   useEffect(() => {
@@ -369,6 +388,7 @@ export default function PdfStudio() {
   const handleIncomingFile = async (uploadedFile: File) => {
     setError(null);
     setStatus(null);
+    setDetectedSourceLang(null);
 
     if (uploadedFile.type.startsWith('image/')) {
       setIsProcessing(true);
@@ -486,6 +506,7 @@ export default function PdfStudio() {
     setSignatureData(null);
     setMergeFiles([]);
     setSelectedTextItem(null);
+    setDetectedSourceLang(null);
     setStatus('Reverted document to original state.');
   };
 
@@ -650,7 +671,7 @@ export default function PdfStudio() {
     }
   };
 
-  // LAYOUT-PRESERVING PDF TRANSLATION
+  // LAYOUT-PRESERVING PDF TRANSLATION (VECTOR + SCANNED)
   const handleTranslatePdf = async () => {
     if (!pdfBuffer) return;
     setIsProcessing(true);
@@ -662,7 +683,13 @@ export default function PdfStudio() {
         targetLang,
         applyToAllPages: translateAllPages,
         targetPageIndex: currentPage - 1,
-        onProgress: (msg) => setStatus(msg)
+        onProgress: (msg) => setStatus(msg),
+        onLanguageDetected: (code) => {
+          setDetectedSourceLang(code);
+          if (SUPPORTED_LANGUAGES.some((l) => l.code === code)) {
+            setSourceLang(code);
+          }
+        }
       });
 
       setPdfBuffer(translatedBytes.buffer as ArrayBuffer);
@@ -960,6 +987,7 @@ export default function PdfStudio() {
                 setSignatureData(null);
                 setMergeFiles([]);
                 setSelectedTextItem(null);
+                setDetectedSourceLang(null);
                 setChangeCount(0);
                 setStatus(null);
                 setError(null);
@@ -1234,19 +1262,36 @@ export default function PdfStudio() {
               <div className="space-y-3.5">
                 <p className="text-xs text-zinc-400">
                   Translates sentences in place while preserving original positions, colors, and
-                  Unicode scripts.
+                  Unicode scripts. Works on both selectable and scanned PDFs.
                 </p>
 
                 <div>
-                  <label className="text-[11px] text-zinc-400 block mb-1">Source Language</label>
+                  <div className="flex items-center justify-between mb-1">
+                    <label className="text-[11px] text-zinc-400">Source Language</label>
+                    {detectedSourceLang && (
+                      <span className="text-[10px] font-mono text-emerald-400">
+                        Detected:{' '}
+                        {SUPPORTED_LANGUAGES.find((l) => l.code === detectedSourceLang)?.label ||
+                          detectedSourceLang}
+                      </span>
+                    )}
+                  </div>
                   <select
                     value={sourceLang}
-                    onChange={(e) => setSourceLang(e.target.value)}
+                    onChange={(e) => {
+                      setSourceLang(e.target.value);
+                      if (e.target.value !== 'auto') setDetectedSourceLang(null);
+                    }}
                     className="w-full bg-zinc-950 border border-zinc-700 rounded-lg px-3 py-2 text-xs text-zinc-100"
                   >
                     {SUPPORTED_LANGUAGES.map((lang) => (
                       <option key={lang.code} value={lang.code}>
-                        {lang.label}
+                        {lang.code === 'auto' && detectedSourceLang
+                          ? `Auto-Detect (${
+                              SUPPORTED_LANGUAGES.find((l) => l.code === detectedSourceLang)
+                                ?.label || detectedSourceLang
+                            })`
+                          : lang.label}
                       </option>
                     ))}
                   </select>

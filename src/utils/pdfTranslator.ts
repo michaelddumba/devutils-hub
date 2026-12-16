@@ -55,9 +55,6 @@ async function getLocalOcrWorker(): Promise<Worker> {
   return ocrWorkerPromise;
 }
 
-/**
- * Samples dominant dark (ink) and light (paper) RGB values inside a screen rectangle.
- */
 function sampleBoxColors(
   ctx: CanvasRenderingContext2D | null,
   sx: number,
@@ -112,10 +109,6 @@ function sampleBoxColors(
   return { textColor, bgColor };
 }
 
-/**
- * Runs local Tesseract.js OCR on a rendered scanned PDF page canvas and converts
- * detected line bounding boxes from canvas pixels into native PDF coordinates.
- */
 async function extractScannedPageLines(
   canvas: HTMLCanvasElement,
   ctx: CanvasRenderingContext2D | null,
@@ -139,7 +132,6 @@ async function extractScannedPageLines(
         const pdfX = x0 / renderScale;
         const boxWidth = boxWpx / renderScale;
         const fontSize = Math.max(6, (boxHpx / renderScale) * 0.82);
-        // Flip Y from top-left canvas pixels to bottom-left PDF baseline points
         const pdfY = pdfPageHeight - y1 / renderScale + fontSize * 0.15;
 
         const { textColor, bgColor } = sampleBoxColors(ctx, x0, y0, boxWpx, boxHpx);
@@ -161,30 +153,62 @@ async function extractScannedPageLines(
   return lines;
 }
 
-async function detectDocumentLanguage(sampleLines: string[]): Promise<string> {
-  const proseSample = sampleLines
-    .filter((l) => l.trim().length >= 8)
-    .slice(0, 8)
+function normalizeDetectedLangCode(rawCode: string): string {
+  const lower = rawCode.trim().toLowerCase();
+  if (lower === 'zh' || lower === 'zh-cn' || lower === 'zh-hans') return 'zh-CN';
+  const exact = SUPPORTED_LANGUAGES.find((l) => l.code.toLowerCase() === lower);
+  if (exact) return exact.code;
+  const base = lower.split('-')[0];
+  const baseMatch = SUPPORTED_LANGUAGES.find((l) => l.code.toLowerCase() === base);
+  return baseMatch ? baseMatch.code : rawCode;
+}
+
+/**
+ * Picks the longest real prose sentences from the page (ignoring short codes/headers)
+ * and queries Google's language detector + Chrome's built-in LanguageDetector API.
+ */
+export async function detectDocumentLanguage(sampleLines: string[]): Promise<string | null> {
+  const proseSample = [...sampleLines]
+    .filter((l) => l.trim().length >= 12 && !/^https?:\/\//i.test(l.trim()))
+    .sort((a, b) => b.length - a.length)
+    .slice(0, 6)
     .join('. ')
-    .slice(0, 500);
+    .slice(0, 600);
 
-  if (!proseSample) return 'auto';
+  if (!proseSample) return null;
 
+  // 1. Try Chrome Built-in LanguageDetector API first (instant, on-device)
+  const LanguageDetectorCtor = (window as any).LanguageDetector;
+  if (LanguageDetectorCtor) {
+    try {
+      const detector = await LanguageDetectorCtor.create();
+      const results = await detector.detect(proseSample);
+      const top = results?.[0];
+      if (top?.detectedLanguage && top.detectedLanguage !== 'und' && top.confidence > 0.4) {
+        return normalizeDetectedLangCode(top.detectedLanguage);
+      }
+    } catch {
+      // Fall through to network detector
+    }
+  }
+
+  // 2. Query Google gtx endpoint with dt=t
   try {
     const url = `https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=en&dt=t&q=${encodeURIComponent(
       proseSample
     )}`;
     const res = await fetch(url);
-    if (!res.ok) return 'auto';
+    if (!res.ok) return null;
     const data = await res.json();
-    const detected = data?.[2];
-    if (typeof detected === 'string' && detected.length >= 2) {
-      return detected;
+    const rawDetected = data?.[2] || data?.[8]?.[0]?.[0];
+    if (typeof rawDetected === 'string' && rawDetected.length >= 2) {
+      return normalizeDetectedLangCode(rawDetected);
     }
   } catch {
-    // Fall back to 'auto'
+    // Ignore network errors
   }
-  return 'auto';
+
+  return null;
 }
 
 async function translateSingleLine(
@@ -208,12 +232,19 @@ async function translateSingleLine(
 async function translateBatchStrings(
   lines: string[],
   sourceLang: string,
-  targetLang: string
+  targetLang: string,
+  onLanguageDetected?: (langCode: string) => void
 ): Promise<string[]> {
   if (lines.length === 0) return [];
 
-  const resolvedSource =
-    sourceLang === 'auto' ? await detectDocumentLanguage(lines) : sourceLang;
+  let resolvedSource = sourceLang;
+  if (sourceLang === 'auto') {
+    const detected = await detectDocumentLanguage(lines);
+    if (detected) {
+      resolvedSource = detected;
+      onLanguageDetected?.(detected);
+    }
+  }
 
   if (resolvedSource === targetLang) {
     return [...lines];
@@ -235,6 +266,15 @@ async function translateBatchStrings(
       const res = await fetch(url);
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const data = await res.json();
+
+      // If we still hadn't resolved sourceLang, grab it from the first batch response
+      if (resolvedSource === 'auto') {
+        const batchDetected = data?.[2] || data?.[8]?.[0]?.[0];
+        if (typeof batchDetected === 'string' && batchDetected.length >= 2) {
+          resolvedSource = normalizeDetectedLangCode(batchDetected);
+          onLanguageDetected?.(resolvedSource);
+        }
+      }
 
       const fullTranslated: string = Array.isArray(data?.[0])
         ? data[0].map((seg: any) => seg?.[0] || '').join('')
@@ -334,10 +374,6 @@ async function renderUnicodeLinePng(
   };
 }
 
-/**
- * Translates both selectable vector PDFs and scanned/image PDFs (via local Tesseract OCR)
- * while preserving original layout, colors, and font sizing.
- */
 export async function translatePdfDocument(
   pdfBuffer: ArrayBuffer,
   options: {
@@ -346,9 +382,17 @@ export async function translatePdfDocument(
     applyToAllPages: boolean;
     targetPageIndex: number;
     onProgress?: (msg: string) => void;
+    onLanguageDetected?: (langCode: string) => void;
   }
 ): Promise<Uint8Array> {
-  const { sourceLang, targetLang, applyToAllPages, targetPageIndex, onProgress } = options;
+  const {
+    sourceLang,
+    targetLang,
+    applyToAllPages,
+    targetPageIndex,
+    onProgress,
+    onLanguageDetected
+  } = options;
 
   const loadingTask = pdfjsLib.getDocument({ data: pdfBuffer.slice(0) });
   const pdfJsDoc = await loadingTask.promise;
@@ -361,6 +405,8 @@ export async function translatePdfDocument(
   const startPage = applyToAllPages ? 0 : targetPageIndex;
   const endPage = applyToAllPages ? pdfJsDoc.numPages - 1 : targetPageIndex;
   const RENDER_SCALE = 1.5;
+
+  let activeSourceLang = sourceLang;
 
   for (let pIdx = startPage; pIdx <= endPage; pIdx++) {
     onProgress?.(`Analyzing page ${pIdx + 1} of ${pdfJsDoc.numPages}...`);
@@ -419,7 +465,6 @@ export async function translatePdfDocument(
     let groupedLines: GroupedLine[] = [];
 
     if (rawSpans.length === 0) {
-      // Scanned / Image-Only PDF Page -> Run local Tesseract.js OCR
       onProgress?.(`Running local OCR on scanned page ${pIdx + 1}...`);
       groupedLines = await extractScannedPageLines(
         offCanvas,
@@ -428,7 +473,6 @@ export async function translatePdfDocument(
         libPage.getHeight()
       );
     } else {
-      // Selectable Vector PDF Page -> Group adjacent spans on the same baseline
       rawSpans.sort((a, b) => {
         if (Math.abs(a.pdfY - b.pdfY) > Math.min(a.fontSize, b.fontSize) * 0.35) {
           return b.pdfY - a.pdfY;
@@ -467,8 +511,12 @@ export async function translatePdfDocument(
     onProgress?.(`Translating ${translatableIndices.length} lines on page ${pIdx + 1}...`);
     const translatedStrings = await translateBatchStrings(
       textsToTranslate,
-      sourceLang,
-      targetLang
+      activeSourceLang,
+      targetLang,
+      (detectedCode) => {
+        activeSourceLang = detectedCode;
+        onLanguageDetected?.(detectedCode);
+      }
     );
 
     for (let tIdx = 0; tIdx < translatableIndices.length; tIdx++) {
