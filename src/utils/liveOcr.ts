@@ -29,6 +29,7 @@ async function getTesseractWorker(): Promise<Worker> {
     tesseractWorkerPromise = createWorker('eng', 1, {
       workerPath: resolveLocalAssetPath('worker.min.js'),
       corePath: resolveLocalAssetPath(''),
+      langPath: resolveLocalAssetPath(''),
       workerBlobURL: false
     });
   }

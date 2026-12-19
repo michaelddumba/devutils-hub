@@ -49,6 +49,7 @@ async function getLocalOcrWorker(): Promise<Worker> {
     ocrWorkerPromise = createWorker('eng', 1, {
       workerPath: '/tesseract/worker.min.js',
       corePath: '/tesseract/',
+      langPath: '/tesseract/',
       workerBlobURL: false
     });
   }
