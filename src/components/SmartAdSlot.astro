@@ -1,0 +1,151 @@
+---
+import { AD_ROUTER_CONFIG } from '@/config/adRouter';
+
+interface Props {
+  toolId: string;
+  placement?: 'belowTool' | 'sidebar';
+  className?: string;
+}
+
+const { toolId, placement = 'belowTool', className = '' } = Astro.props;
+const slotId = AD_ROUTER_CONFIG.networks.adsense.slots[placement];
+const containerId = `smart-ad-${toolId}-${placement}`;
+---
+
+<div
+  id={containerId}
+  data-smart-ad-slot
+  data-tool-id={toolId}
+  data-placement={placement}
+  data-adsense-client={AD_ROUTER_CONFIG.networks.adsense.publisherId}
+  data-adsense-slot={slotId}
+  data-ethical-pub={AD_ROUTER_CONFIG.networks.ethicalads.publisherId}
+  data-carbon-serve={AD_ROUTER_CONFIG.networks.carbon.serveId}
+  data-carbon-placement={AD_ROUTER_CONFIG.networks.carbon.placement}
+  class={`my-6 min-h-[96px] w-full ${className}`}
+></div>
+
+<script>
+  import { decideAdSlot } from '@/utils/adRouterClient';
+
+  function loadScriptOnce(src: string, attrs: Record<string, string> = {}) {
+    if (document.querySelector(`script[src="${src}"]`)) return;
+    const s = document.createElement('script');
+    s.src = src;
+    s.async = true;
+    Object.entries(attrs).forEach(([k, v]) => s.setAttribute(k, v));
+    document.head.appendChild(s);
+  }
+
+  function renderCard(
+    container: HTMLElement,
+    badge: string,
+    title: string,
+    description: string,
+    ctaLabel: string,
+    href: string,
+    isExternal: boolean
+  ) {
+    container.innerHTML = `
+      <a
+        href="${href}"
+        ${isExternal ? 'target="_blank" rel="noopener noreferrer sponsored"' : ''}
+        class="group block w-full rounded-xl border border-zinc-800 bg-zinc-900/80 hover:border-emerald-500/50 p-4 transition-colors"
+      >
+        <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div class="space-y-1 min-w-0">
+            <span class="inline-block px-2 py-0.5 rounded text-[10px] font-semibold uppercase tracking-wider bg-emerald-500/15 text-emerald-400 border border-emerald-500/30">
+              ${badge}
+            </span>
+            <h4 class="text-sm font-semibold text-zinc-100 group-hover:text-emerald-400 transition-colors">
+              ${title}
+            </h4>
+            <p class="text-xs text-zinc-400">${description}</p>
+          </div>
+          <span class="shrink-0 inline-flex items-center px-3.5 py-2 rounded-lg bg-emerald-600 group-hover:bg-emerald-500 text-white text-xs font-semibold transition-colors">
+            ${ctaLabel}
+          </span>
+        </div>
+      </a>
+    `;
+  }
+
+  async function initSmartAdSlots() {
+    const nodes = document.querySelectorAll<HTMLElement>('[data-smart-ad-slot]');
+
+    for (const el of nodes) {
+      if (el.dataset.initialized === 'true') continue;
+      el.dataset.initialized = 'true';
+
+      const toolId = el.dataset.toolId || 'general';
+      const decision = await decideAdSlot(toolId);
+
+      // Expose metadata on element for easy DevTools debugging
+      el.dataset.geoCountry = decision.country;
+      el.dataset.geoTier = decision.tier;
+      el.dataset.userStage = decision.stage;
+      el.dataset.network = decision.network;
+
+      if (decision.network === 'adsense') {
+        const client = el.dataset.adsenseClient || '';
+        const slot = el.dataset.adsenseSlot || '';
+        loadScriptOnce(
+          `https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js?client=${client}`,
+          { crossorigin: 'anonymous' }
+        );
+        el.innerHTML = `
+          <ins
+            class="adsbygoogle"
+            style="display:block;width:100%;"
+            data-ad-client="${client}"
+            data-ad-slot="${slot}"
+            data-ad-format="auto"
+            data-full-width-responsive="true"
+          ></ins>
+        `;
+        try {
+          ((window as unknown as { adsbygoogle: unknown[] }).adsbygoogle =
+            (window as unknown as { adsbygoogle: unknown[] }).adsbygoogle || []).push({});
+        } catch {
+          // Ignore push errors
+        }
+      } else if (decision.network === 'ethicalads') {
+        const pub = el.dataset.ethicalPub || '';
+        loadScriptOnce('https://media.ethicalads.io/media/client/ethicalads.min.js');
+        el.innerHTML = `<div class="horizontal" data-ea-publisher="${pub}" data-ea-type="text"></div>`;
+      } else if (decision.network === 'carbon') {
+        const serve = el.dataset.carbonServe || '';
+        const placement = el.dataset.carbonPlacement || '';
+        loadScriptOnce(
+          `https://cdn.carbonads.com/carbon.js?serve=${serve}&placement=${placement}`,
+          { id: '_carbonads_js' }
+        );
+      } else if (decision.network === 'affiliate' && decision.affiliate) {
+        renderCard(
+          el,
+          decision.affiliate.badge || 'Partner',
+          decision.affiliate.title,
+          decision.affiliate.description,
+          decision.affiliate.ctaLabel,
+          decision.affiliate.href,
+          true
+        );
+      } else if (decision.network === 'self-promo' && decision.selfPromo) {
+        renderCard(
+          el,
+          decision.selfPromo.badge || 'Featured',
+          decision.selfPromo.title,
+          decision.selfPromo.description,
+          decision.selfPromo.ctaLabel,
+          decision.selfPromo.href,
+          false
+        );
+      } else {
+        el.classList.add('hidden');
+      }
+    }
+  }
+
+  initSmartAdSlots();
+  document.addEventListener('astro:page-load', initSmartAdSlots);
+</script>

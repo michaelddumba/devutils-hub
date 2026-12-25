@@ -1,0 +1,98 @@
+---
+import Layout from '@/layouts/BaseLayout.astro';
+
+const lastUpdated = 'Jan 21, 2027';
+---
+
+<Layout
+  title="Privacy Policy — Toolyku"
+  description="How Toolyku handles documents, OCR, translation, the AirSync Chrome Extension, local storage, and third-party advertising."
+>
+  <main class="max-w-3xl mx-auto px-4 py-12 text-zinc-200 space-y-8">
+    <header class="border-b border-zinc-800 pb-6 space-y-2">
+      <h1 class="text-3xl font-bold text-white tracking-tight">Privacy Policy</h1>
+      <p class="text-sm text-zinc-400">
+        Effective Date &amp; Last Updated: <span class="text-zinc-200">{lastUpdated}</span>
+      </p>
+      <p class="text-sm text-zinc-300 leading-relaxed">
+        Toolyku (<strong>https://toolyku.com</strong>) and the <strong>Toolyku AirSync QR &amp; Doc Scanner</strong>
+        Chrome Extension are built around local-first browser processing. This policy explains what
+        stays on your device, what limited data is transmitted when you use optional features, and
+        how third-party advertising works on our web pages.
+      </p>
+    </header>
+
+    <section class="space-y-3">
+      <h2 class="text-xl font-semibold text-white">1. Local-First Processing (Web App)</h2>
+      <p class="text-sm text-zinc-300 leading-relaxed">
+        PDF editing, signing, watermarking, merging, format conversion, image scanning, and OCR in
+        Toolyku run <strong>100% client-side in your browser</strong> using WebAssembly and local
+        browser APIs.
+      </p>
+      <ul class="list-disc pl-5 text-sm text-zinc-300 space-y-1.5">
+        <li>Your PDF files, signatures, and scanned images are <strong>not uploaded</strong> to Toolyku servers.</li>
+        <li>To prevent losing your work on a page refresh, Toolyku stores your active PDF session and selected tool tab locally inside your browser using <strong>IndexedDB</strong> and <strong>localStorage</strong>. You can clear this immediately at any time by clicking the close/trash button in PDF Studio or clearing your browser data.</li>
+      </ul>
+    </section>
+
+    <section class="space-y-3">
+      <h2 class="text-xl font-semibold text-white">2. Chrome Extension Data Handling &amp; Limited Use</h2>
+      <p class="text-sm text-zinc-300 leading-relaxed">
+        The <strong>Toolyku AirSync QR &amp; Doc Scanner</strong> Chrome Extension accesses only
+        the narrowest data strictly necessary for its single purpose—wireless tab/file transfer,
+        document scanning, and local OCR between your phone and browser:
+      </p>
+      <ul class="list-disc pl-5 text-sm text-zinc-300 space-y-1.5">
+        <li><strong>Active Tab URL:</strong> Used solely to generate an instant QR code when you open the extension popup or side panel. Tab URLs are not logged or transmitted to our servers.</li>
+        <li><strong>Live Camera &amp; File Transfers:</strong> Paired mobile-to-PC transfers and camera streams use encrypted peer-to-peer WebRTC connections. We do not inspect, retain, or sell transferred files or images.</li>
+        <li><strong>Local OCR:</strong> Optical Character Recognition runs locally inside the extension using bundled Tesseract.js WebAssembly files and language data.</li>
+        <li><strong>Limited Use Compliance:</strong> Use of any information received from Chrome APIs adheres strictly to the Chrome Web Store User Data Policy, including the Limited Use requirements. We never sell user data, transfer it to data brokers, allow human review of user files, or use extension data for personalized advertising.</li>
+      </ul>
+    </section>
+
+    <section class="space-y-3">
+      <h2 class="text-xl font-semibold text-white">3. Optional Translation Feature</h2>
+      <p class="text-sm text-zinc-300 leading-relaxed">
+        When you explicitly click <strong>Translate</strong> in PDF Studio or Live OCR:
+      </p>
+      <ul class="list-disc pl-5 text-sm text-zinc-300 space-y-1.5">
+        <li>Where supported by your browser, Toolyku may use the built-in on-device Translator API.</li>
+        <li>For instant multi-language translation without downloading large models, extracted <strong>text strings only</strong> (never the PDF file or image itself) are sent over HTTPS to Google Translate's web endpoint (<code>translate.googleapis.com</code>).</li>
+      </ul>
+    </section>
+
+    <section class="space-y-3">
+      <h2 class="text-xl font-semibold text-white">4. Advertising, Cookies &amp; Geo-Routing (Web App Only)</h2>
+      <p class="text-sm text-zinc-300 leading-relaxed">
+        The Chrome Extension does <strong>not</strong> display third-party ads. On the Toolyku website
+        (<code>toolyku.com</code>), we may display contextual promotions, affiliate links, or
+        third-party ads such as Google AdSense:
+      </p>
+      <ul class="list-disc pl-5 text-sm text-zinc-300 space-y-1.5">
+        <li><strong>Geo-Tier Lookup:</strong> To show relevant offers and ad formats, our edge endpoint (<code>/api/geo</code>) reads your approximate country code from Cloudflare request headers. No GPS coordinates or IP logs are stored.</li>
+        <li><strong>Local Visit Counter:</strong> We store an anonymous visit counter and tool usage count in <code>localStorage</code> to customize site layout and ad density.</li>
+        <li><strong>Third-Party Advertising Cookies:</strong> When enabled, third-party vendors, including Google, use cookies to serve ads based on your prior visits to this website or other websites. Google's use of advertising cookies enables it and its partners to serve ads to you based on your visits to <code>toolyku.com</code> and/or other sites on the Internet.</li>
+        <li><strong>Your Opt-Out Choices:</strong> You may opt out of personalized advertising by visiting <a href="https://myadcenter.google.com/" target="_blank" rel="noopener noreferrer" class="text-emerald-400 hover:underline">Google Ad Settings</a>, or opt out of third-party vendors' use of cookies for interest-based advertising at <a href="https://www.aboutads.info/choices/" target="_blank" rel="noopener noreferrer" class="text-emerald-400 hover:underline">aboutads.info</a>. Visitors from the EEA, UK, and applicable regions can manage or revoke consent at any time via our consent banner.</li>
+      </ul>
+    </section>
+
+    <section class="space-y-3">
+      <h2 class="text-xl font-semibold text-white">5. Changes to This Policy</h2>
+      <p class="text-sm text-zinc-300 leading-relaxed">
+        We may update this Privacy Policy as we add new tools or update integrations. If our data
+        handling practices for the Chrome Extension change, we will provide clear advance notice
+        within the product and update the effective date at the top of this page.
+      </p>
+    </section>
+
+    <section class="space-y-3">
+      <h2 class="text-xl font-semibold text-white">6. Contact</h2>
+      <p class="text-sm text-zinc-300 leading-relaxed">
+        Questions about this Privacy Policy or your data? Contact us at{' '}
+        <a href="mailto:privacy@toolyku.com" class="text-emerald-400 hover:underline">
+          privacy@toolyku.com
+        </a>.
+      </p>
+    </section>
+  </main>
+</Layout>
