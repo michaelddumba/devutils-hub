@@ -14,6 +14,7 @@ import FinanceCalculator from '../../components/tools/FinanceCalculator';
 import QrGenerator from '../../components/tools/QrGenerator';
 import CryptoProfitDcaCalculator from '../../components/tools/CryptoProfitDcaCalculator';
 import EvmSolidityStudio from '../../components/tools/EvmSolidityStudio';
+import SmartAdSlot from '@/components/SmartAdSlot.astro';
 
 export function getStaticPaths() {
   return TOOLS.map((tool) => ({
@@ -63,6 +64,7 @@ const { tool } = Astro.props;
     {tool.id === 'json-diff-formatter' && <JsonDiffStudio client:load />}
     {tool.id === 'margin-runway-calculator' && <FinanceCalculator client:load />}
     {tool.id === 'qr-vcard-generator' && <QrGenerator client:load />}
+    <SmartAdSlot toolId="pdf-studio" placement="belowTool" />
     {tool.id === 'crypto-profit-dca' && <CryptoProfitDcaCalculator client:load />}
     {tool.id === 'evm-solidity-toolkit' && <EvmSolidityStudio client:load />}
   </div>
