@@ -26,7 +26,7 @@ export function getStaticPaths() {
 const { tool } = Astro.props;
 ---
 
-<BaseLayout title={`${tool.seoTitle} | DevUtils Hub`} description={tool.seoDescription}>
+<BaseLayout title={`${tool.seoTitle} | Toolyku`} description={tool.seoDescription}>
 
  <!-- Breadcrumb, Title & Above-the-Fold Partner Slot -->
   <div class="mb-6 pb-5 border-b border-gray-200 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
@@ -64,10 +64,11 @@ const { tool } = Astro.props;
     {tool.id === 'json-diff-formatter' && <JsonDiffStudio client:load />}
     {tool.id === 'margin-runway-calculator' && <FinanceCalculator client:load />}
     {tool.id === 'qr-vcard-generator' && <QrGenerator client:load />}
-    <SmartAdSlot toolId="pdf-studio" placement="belowTool" />
     {tool.id === 'crypto-profit-dca' && <CryptoProfitDcaCalculator client:load />}
     {tool.id === 'evm-solidity-toolkit' && <EvmSolidityStudio client:load />}
   </div>
+
+  <SmartAdSlot toolId="pdf-studio" placement="belowTool" />
 
   <CuratedPartner category={tool.partnerCategory} />
 
