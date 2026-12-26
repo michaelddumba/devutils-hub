@@ -21,6 +21,8 @@ const {
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <link rel="icon" type="image/png" href="/favicon.png" />
+    <link rel="apple-touch-icon" href="/favicon.png" />
     <title>{title}</title>
     <meta name="description" content={description} />
     {keywords.length > 0 && <meta name="keywords" content={keywords.join(', ')} />}
@@ -29,11 +31,9 @@ const {
     <!-- Top Charcoal Header (#4A4A4A) + Orange Brand Accent (#F48120) -->
     <header class="sticky top-0 z-40 bg-[#4A4A4A] text-white border-b-4 border-[#F48120] shadow-sm">
       <div class="max-w-7xl mx-auto px-4 sm:px-6 h-14 flex items-center justify-between gap-4">
-        <a href="/" class="flex items-center gap-2.5 font-bold text-sm text-white tracking-tight">
-          <span class="w-7 h-7 rounded-lg bg-[#F48120] text-white flex items-center justify-center font-mono text-xs font-extrabold shadow-sm">
-            &gt;_
-          </span>
-          <span>DevUtils Hub</span>
+        <a href="/" class="flex items-center gap-2.5 shrink-0">
+          <img src="/favicon.png" alt="Toolyku icon" class="w-7 h-7 rounded-md" />
+          <img src="/logo.png" alt="Toolyku" class="h-6 w-auto" />
         </a>
 
         <div class="flex items-center gap-3">
@@ -64,7 +64,7 @@ const {
     </main>
 
     <footer class="bg-[#F3F4F6] border-t border-gray-200 py-6 text-center text-xs text-gray-500">
-      DevUtils Hub • Zero Server Storage • 100% Client-Side Execution
+      toolyku • Zero Server Storage • 100% Client-Side Execution
     </footer>
 
     <CommandPalette tools={TOOLS} client:load />
