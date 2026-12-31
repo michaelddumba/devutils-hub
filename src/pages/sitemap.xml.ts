@@ -6,6 +6,15 @@ const ROUTES = [
   '/',
   '/tools/pdf-studio/',
   '/tools/qr-vcard-generator/',
+  '/tools/universal-image-converter/',
+  '/tools/jwt-inspector/',
+  '/tools/zero-trust-keys/',
+  '/tools/web3-unit-converter/',
+  '/tools/invoice-generator/',
+  '/tools/json-diff-formatter/',
+  '/tools/margin-runway-calculator/',
+  '/tools/evm-solidity-toolkit/',
+  '/tools/crypto-profit-dca/',
   '/privacy/',
   '/sitemap/'
 ];
