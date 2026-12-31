@@ -14,6 +14,8 @@ const {
   description = 'Privacy-first, offline-capable developer and business utilities running 100% locally in your browser.',
   keywords = []
 } = Astro.props;
+
+const canonicalURL = new URL(Astro.url.pathname, 'https://toolyku.com');
 ---
 
 <!doctype html>
@@ -23,6 +25,7 @@ const {
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <link rel="icon" type="image/png" href="/favicon.png" />
     <link rel="apple-touch-icon" href="/favicon.png" />
+    <link rel="canonical" href={canonicalURL} />
     <title>{title}</title>
     <meta name="description" content={description} />
     {keywords.length > 0 && <meta name="keywords" content={keywords.join(', ')} />}

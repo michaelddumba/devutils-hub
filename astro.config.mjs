@@ -99,6 +99,7 @@ function airSyncDevRelay() {
 }
 
 export default defineConfig({
+  site: 'https://toolyku.com/',
   output: 'static',
   integrations: [react(), tailwind()],
   vite: {
@@ -108,18 +109,3 @@ export default defineConfig({
     }
   }
 });
-
-// import { defineConfig } from 'astro/config';
-// import react from '@astrojs/react';
-// import tailwind from '@astrojs/tailwind';
-
-// export default defineConfig({
-//   output: 'static',
-//   integrations: [
-//     react(),
-//     tailwind({
-//       applyBaseStyles: false
-//     })
-//   ]
-// });
-
